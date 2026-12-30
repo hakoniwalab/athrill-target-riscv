@@ -182,7 +182,8 @@ target_include_directories(athrill_riscv_device PRIVATE
   "${ATHRILL_SRC_DIR}/device/peripheral/target" "${ATHRILL_SRC_DIR}/device/peripheral/serial/fifo"
   "${ATHRILL_APL_DIR}/include")
 riscv_target(athrill_riscv_device)
-target_link_libraries(athrill_riscv_device PRIVATE athrill_device)
+# GNU ld looks for a name only in later libraries: device.c saves the CPU, and the serial devices use athrill_std.
+target_link_libraries(athrill_riscv_device PRIVATE athrill_riscv_cpu athrill_std athrill_device)
 
 add_library(athrill_bus STATIC ${ATHRILL_BUS_SOURCES})
 riscv_target(athrill_bus)
