@@ -24,6 +24,7 @@ typedef struct TargetCpuState {
 #if CPU_CONFIG_ESP32C3
 	uint32 start_pc;
 #endif
+	struct RiscvJitState *jit;
 	RiscvDeviceState device;
 } TargetCpuStateType;
 

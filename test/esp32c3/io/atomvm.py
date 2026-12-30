@@ -1,7 +1,7 @@
 """Run one of the AtomVM programs of this folder on the unchanged AtomVM, and check its output and its pins.
 
 atomvm.py <athrill3> <memory map> <device tree> <pin_log module> <flash image> <ELF of the mask ROM> <program.avm>
-          <0 or 1: tick skipping>
+          <0 or 1: tick skipping> [--jit]
 """
 import os
 from pathlib import Path
@@ -82,7 +82,8 @@ def spi_talk(lines, pins):
 
 
 def main():
-    exe, memory, tree, plugin, flash, rom, program, skip = sys.argv[1:]
+    jit = sys.argv[-1] == "--jit"
+    exe, memory, tree, plugin, flash, rom, program, skip = sys.argv[1:-1] if jit else sys.argv[1:]
     program = Path(program)
     archive = program.read_bytes()
     check(len(archive) <= PROGRAM_SPACE, "the program is too large")
@@ -99,7 +100,7 @@ def main():
         config.write_text(f"DEVICE_CONFIG_DEVICE_TREE {tree}\nDEVICE_CONFIG_FLASH_main {work / 'flash.bin'}\n"
                           "DEVICE_CONFIG_DEVICE_PLUGIN_0 {PIN_LOG}\nDEVICE_CONFIG_BUTTON_EVENTS {BUTTONS}\n"
                           "DEVICE_CONFIG_CONSOLE_STDIN 0\nDEVICE_CPU_FREQ 160\nDEBUG_FUNC_ENABLE_SKIP_CLOCK 1\n"
-                          f"DEVICE_CONFIG_DEVICE_TICK_SKIP {skip}\n")
+                          f"DEVICE_CONFIG_DEVICE_TICK_SKIP {skip}\n" + ("DEVICE_CONFIG_RISCV_JIT 1\n" if jit else ""))
         result = console.run([exe, "-c1", "-m", memory, "-d", str(config), f"-t{CLOCKS}", rom],
                              env=environment, timeout=200)
     output = result.stdout.decode(errors="replace")
@@ -107,13 +108,14 @@ def main():
     print(output, errors, sep="\n")
     # athrill3 without --machine returns 1 at the end of -t.
     check("EXIT for timeout" in output + errors and "Starting application..." in output, f"exit code {result.returncode}")
+    check(not jit or re.search(r"JIT blocks run=[1-9]", errors), "no JIT blocks ran")
     lines = [line for line in output.split("Starting application...", 1)[1].splitlines()
              if line.startswith("{") or line == "done"]
     pins = {"GPIO5": [], "GPIO9": [], "GPIO2": []}
     for name, level, time in re.findall(r"PIN (\w+)=(\d) at ([\d.]+) s", errors):
         pins[name].append((float(time), int(level)))
     {f.__name__: f for f in (gpio_blink, pwm_fade, i2c_talk, adc_read, spi_talk)}[program.stem](lines, pins)
-    print(f"{program.stem}, tick skipping {skip}: PASS")
+    print(f"{program.stem}, tick skipping {skip}{", JIT" if jit else ""}: PASS")
 
 
 if __name__ == "__main__":

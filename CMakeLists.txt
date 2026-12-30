@@ -19,14 +19,8 @@ if(NOT RISCV_XLEN STREQUAL "32" AND NOT RISCV_XLEN STREQUAL "64")
 endif()
 set(ATHRILL_ADDRESS_WIDTH ${RISCV_XLEN} CACHE STRING "Athrill bus address width" FORCE)
 add_compile_definitions(CPU_CONFIG_XLEN=${RISCV_XLEN})
-if(ATHRILL_ENABLE_JIT AND ATHRILL_ENABLE_MULTI_INSTANCE)
-  message(FATAL_ERROR "RISC-V cannot combine ATHRILL_ENABLE_JIT with ATHRILL_ENABLE_MULTI_INSTANCE")
-endif()
 if(RISCV_XLEN STREQUAL "32")
   set(_riscv_erbium_default OFF)
-  if(ATHRILL_ENABLE_JIT)
-    message(FATAL_ERROR "ATHRILL_ENABLE_JIT is not supported for RV32 yet")
-  endif()
 else()
   set(_riscv_erbium_default ON)
 endif()
@@ -112,7 +106,7 @@ set(RISCV_INCLUDES
     "${ATHRILL_SRC_DIR}/debugger/executor" "${ATHRILL_SRC_DIR}/main"
     "${ATHRILL_TARGET_SOURCE_DIR}/cpu" "${ATHRILL_TARGET_SOURCE_DIR}/cpu/config"
     "${ATHRILL_TARGET_SOURCE_DIR}/cpu/cpu_dec" "${ATHRILL_TARGET_SOURCE_DIR}/cpu/cpu_exec"
-    "${ATHRILL_TARGET_SOURCE_DIR}/cpu/mpu"
+    "${ATHRILL_TARGET_SOURCE_DIR}/cpu/mpu" "${ATHRILL_TARGET_SOURCE_DIR}/cpu/jit"
     "${ATHRILL_TARGET_SOURCE_DIR}/device" "${ATHRILL_TARGET_SOURCE_DIR}/device/intc"
     "${ATHRILL_TARGET_SOURCE_DIR}/device/peripheral"
     "${ATHRILL_TARGET_SOURCE_DIR}/debugger/interaction/inc")
@@ -171,6 +165,9 @@ set(RISCV_CPU_SOURCES
   ${RISCV_CSR_SOURCES}
   ${RISCV_FPU_SOURCES}
   src/cpu/mpu/pmp.c)
+if(ATHRILL_ENABLE_JIT)
+  list(APPEND RISCV_CPU_SOURCES src/cpu/jit/riscv_jit.c)
+endif()
 
 add_library(athrill_riscv_cpu STATIC
   ${RISCV_CPU_SOURCES}
@@ -243,7 +240,7 @@ if(BUILD_TESTING)
   if(ATHRILL_ENABLE_MULTI_INSTANCE)
     set(RISCV_MACHINE_STUB test/common/machine_stub.c)
   endif()
-  add_executable(athrill-pmp-test test/pmp_test.c src/cpu/mpu/pmp.c)
+  add_executable(athrill-pmp-test test/pmp_test.c src/cpu/mpu/pmp.c src/cpu/cpu_exec/op_exec.c ${RISCV_CSR_SOURCES})
   target_include_directories(athrill-pmp-test PRIVATE src/cpu src/cpu/config src/cpu/mpu)
   riscv_target(athrill-pmp-test)
   add_test(NAME athrill-pmp COMMAND athrill-pmp-test)
@@ -290,15 +287,18 @@ if(BUILD_TESTING)
     add_test(NAME athrill-fpu-fast-erbium COMMAND athrill-fpu-fast-erbium-test)
   endif()
   unset(_fpu_fast_test_sources)
+  endif()
   if(ATHRILL_ENABLE_JIT)
     add_executable(athrill-jit-diff-test test/jit_diff_test.c
       ${RISCV_CPU_SOURCES} ${ATHRILL_JIT_SOURCES}
       "${ATHRILL_SRC_DIR}/main/athrill_idle_spin_halt.c"
-      src/device/device.c src/device/intc/intc.c ${RISCV_MACHINE_STUB})
+      src/device/device.c src/device/intc/intc.c ${RISCV_ESP32C3_INTC} ${RISCV_ESP32C3_MEMORY} ${RISCV_MACHINE_STUB})
     riscv_target(athrill-jit-diff-test)
     target_compile_definitions(athrill-jit-diff-test PRIVATE ATHRILL_JIT_DIFF_TEST=1)
+    if(RISCV_ESP32C3)
+      target_sources(athrill-jit-diff-test PRIVATE "${ATHRILL_DEVICE_DIR}/src/esp32c3_intmtx.c")
+    endif()
     add_test(NAME athrill-jit-diff COMMAND athrill-jit-diff-test)
-  endif()
   endif()
   add_executable(athrill-symbol-lookup-test "${ATHRILL_SOURCE_DIR}/test/symbol_lookup_test.c"
     "${ATHRILL_SRC_DIR}/lib/symbol_ops.c")
@@ -390,19 +390,35 @@ if(BUILD_TESTING)
   if(RISCV_ESP32C3 AND Python3_FOUND)
     file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
       "DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb\nDEVICE_CPU_FREQ 160\n")
+    # A test of a Python script, and once more with the JIT
+    function(esp32c3_script name timeout)
+      add_test(NAME ${name} COMMAND Python3::Interpreter -B ${ARGN})
+      set_tests_properties(${name} PROPERTIES TIMEOUT ${timeout})
+      if(ATHRILL_ENABLE_JIT)
+        add_test(NAME ${name}-jit COMMAND Python3::Interpreter -B ${ARGN} --jit)
+        set_tests_properties(${name}-jit PROPERTIES TIMEOUT ${timeout})
+      endif()
+    endfunction()
+    function(esp32c3_firmware name config elf clocks)
+      set(args --athrill $<TARGET_FILE:athrill3>
+        --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+        --device-config "${CMAKE_BINARY_DIR}/${config}" --elf "${elf}"
+        --clocks ${clocks} ${ARGN})
+      add_test(NAME firmware-esp32c3-${name} COMMAND Python3::Interpreter "${_runner}" ${args})
+      if(ATHRILL_ENABLE_JIT)
+        add_test(NAME firmware-esp32c3-${name}-jit COMMAND Python3::Interpreter "${_runner}" ${args} --compare-jit)
+        set_tests_properties(firmware-esp32c3-${name}-jit PROPERTIES TIMEOUT 300)
+      endif()
+    endfunction()
     foreach(_program uart interrupt)
       riscv_test_program(_program_elf esp32c3-${_program}-test.elf)
-      add_test(NAME firmware-esp32c3-${_program} COMMAND Python3::Interpreter "${_runner}"
-        --athrill $<TARGET_FILE:athrill3>
-        --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
-        --device-config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
-        --elf "${_program_elf}" --clocks 6000000)
+      esp32c3_firmware(${_program} esp32c3-device-config.txt "${_program_elf}" 6000000)
     endforeach()
     riscv_test_program(_batch_elf esp32c3-batch-test.elf)
     riscv_test_program(_reset_elf esp32c3-reset-test.elf)
     riscv_test_program(_clock_elf esp32c3-clock-test.elf)
     foreach(program reset clock)
-      add_test(NAME esp32c3-${program} COMMAND Python3::Interpreter -B
+      esp32c3_script(esp32c3-${program} 300
         "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/reset.py" $<TARGET_FILE:athrill3>
         "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
         "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt" "${_${program}_elf}" ${program})
@@ -429,22 +445,25 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
       "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
       "${_batch_elf}" ${batch_plugin})
+    if(ATHRILL_ENABLE_JIT)
+      add_test(NAME esp32c3-batch-jit COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/batch.py" --jit
+        $<TARGET_FILE:athrill-esp32c3-batch-test>
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+        "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
+        "${_batch_elf}" ${batch_plugin})
+    endif()
     # The chip's own ROM and an official image of AtomVM, which the user gets: README.md.
     if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin")
       file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-atomvm-config.txt"
         "DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb\nDEVICE_CPU_FREQ 160\n"
         "DEBUG_FUNC_ENABLE_SKIP_CLOCK 1\nDEVICE_CONFIG_FLASH_main ${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin\n")
-      add_test(NAME firmware-esp32c3-atomvm COMMAND Python3::Interpreter "${_runner}"
-        --athrill $<TARGET_FILE:athrill3>
-        --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
-        --device-config "${CMAKE_BINARY_DIR}/esp32c3-atomvm-config.txt"
-        --elf "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" --clocks 200000000
+      esp32c3_firmware(atomvm esp32c3-atomvm-config.txt "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" 200000000
         --expect "AtomVM finished with return value: ok")
-      add_test(NAME firmware-esp32c3-wifi COMMAND Python3::Interpreter -B
+      esp32c3_script(firmware-esp32c3-wifi 900
         "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/wifi.py" $<TARGET_FILE:athrill3>
         "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3-wifi.dtb"
         "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin" "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" run)
-      set_tests_properties(firmware-esp32c3-wifi PROPERTIES TIMEOUT 900)
       # Programs for GPIO, PWM, I2C, ADC and SPI on the same AtomVM. pin_log prints when a pin changes.
       add_library(esp32c3_pin_log MODULE test/esp32c3/io/pin_log.c)
       target_compile_definitions(esp32c3_pin_log PRIVATE ATHRILL_DEVICE_STANDALONE_TYPES)
@@ -455,7 +474,7 @@ if(BUILD_TESTING)
       endif()
       foreach(program gpio_blink pwm_fade i2c_talk adc_read spi_talk)
         foreach(skip IN LISTS _skips)
-          add_test(NAME esp32c3-atomvm-${program}-skip-${skip} COMMAND Python3::Interpreter -B
+          esp32c3_script(esp32c3-atomvm-${program}-skip-${skip} 300
             "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/io/atomvm.py" $<TARGET_FILE:athrill3>
             "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
             "${CMAKE_CURRENT_SOURCE_DIR}/test/prebuilt/esp32c3-io-log.dtb" $<TARGET_FILE:esp32c3_pin_log>
@@ -478,6 +497,9 @@ if(BUILD_TESTING)
       file(STRINGS "${source}" lines)
       file(WRITE "${state_spec}/${spec}" "")
       foreach(line IN LISTS lines)
+        if(line MATCHES "# only .* jit$" AND NOT ATHRILL_ENABLE_JIT)
+          continue()
+        endif()
         if(NOT line MATCHES "# only " OR line MATCHES "# only (.* )?${state_variant}( |$)")
           file(APPEND "${state_spec}/${spec}" "${line}\n")
         endif()
@@ -485,6 +507,9 @@ if(BUILD_TESTING)
     endforeach()
     get_target_property(state_includes athrill_riscv_device INCLUDE_DIRECTORIES)
     get_target_property(state_defines athrill_riscv_config INTERFACE_COMPILE_DEFINITIONS)
+    if(ATHRILL_ENABLE_JIT)
+      list(APPEND state_defines ATHRILL_ENABLE_JIT)
+    endif()
     list(APPEND state_defines ATHRILL_TARGET_HAS_STATE ATHRILL_ENABLE_MULTI_INSTANCE
       ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE ATHRILL_ADDRESS_WIDTH=${RISCV_XLEN}
       CPU_CONFIG_XLEN=${RISCV_XLEN} CPU_CONFIG_ESP32C3=${RISCV_ESP32C3}
@@ -551,15 +576,20 @@ if(BUILD_TESTING)
           "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/run.py" $<TARGET_FILE:athrill3>
           "${_snapshot_elf}" "${_snapshot_dtb}" ${skip})
         set_tests_properties(snapshot-esp32c3-skip-${skip} PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+        if(ATHRILL_ENABLE_JIT)
+          add_test(NAME snapshot-esp32c3-jit-skip-${skip} COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/run.py" $<TARGET_FILE:athrill3>
+            "${_snapshot_elf}" "${_snapshot_dtb}" ${skip} --jit)
+          set_tests_properties(snapshot-esp32c3-jit-skip-${skip} PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+        endif()
       endforeach()
       # Two machines whose GPIO, LEDC, I2C, SPI, DMA and ADC are all busy at the saves
       riscv_test_program(_io_elf esp32c3-io-test.elf)
       riscv_test_program(_io_dtb esp32c3-io.dtb)
       foreach(skip 0 1)
-        add_test(NAME snapshot-esp32c3-io-skip-${skip} COMMAND Python3::Interpreter -B
+        esp32c3_script(snapshot-esp32c3-io-skip-${skip} 300
           "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/io.py" $<TARGET_FILE:athrill3>
           "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${_io_dtb}" "${_io_elf}" ${skip})
-        set_tests_properties(snapshot-esp32c3-io-skip-${skip} PROPERTIES TIMEOUT 300)
       endforeach()
     endif()
     # The files of firmware-esp32c3-atomvm
@@ -570,12 +600,18 @@ if(BUILD_TESTING)
           "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb"
           "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin" "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" ${skip})
         set_tests_properties(snapshot-esp32c3-atomvm-skip-${skip} PROPERTIES TIMEOUT 300)
+        if(ATHRILL_ENABLE_JIT)
+          add_test(NAME snapshot-esp32c3-atomvm-jit-skip-${skip} COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/atomvm.py" $<TARGET_FILE:athrill3>
+            "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb"
+            "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin" "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" ${skip} --jit)
+          set_tests_properties(snapshot-esp32c3-atomvm-jit-skip-${skip} PROPERTIES TIMEOUT 300)
+        endif()
       endforeach()
-      add_test(NAME snapshot-esp32c3-wifi COMMAND Python3::Interpreter -B
+      esp32c3_script(snapshot-esp32c3-wifi 600
         "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/wifi.py" $<TARGET_FILE:athrill3>
         "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3-wifi.dtb"
         "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin" "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" snapshot)
-      set_tests_properties(snapshot-esp32c3-wifi PROPERTIES TIMEOUT 600)
     endif()
     if(RISCV_ESP32C3)
       set(_machine_config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt")
@@ -603,7 +639,14 @@ if(BUILD_TESTING)
       add_executable(athrill-machine-test test/machine/run.cpp)
       riscv_target(athrill-machine-test)
       riscv_link_simulator(athrill-machine-test)
-      foreach(mode pair repeat failure)
+      set(machine_modes pair repeat failure)
+      if(ATHRILL_ENABLE_JIT)
+        list(APPEND machine_modes repeat-jit repeat-mixed failure-jit)
+        if(RISCV_ESP32C3)
+          list(APPEND machine_modes pair-jit)
+        endif()
+      endif()
+      foreach(mode IN LISTS machine_modes)
         add_test(NAME machines-${mode} COMMAND Python3::Interpreter -B
           "${CMAKE_CURRENT_SOURCE_DIR}/test/machine/run.py" ${mode}
           $<TARGET_FILE:athrill3> $<TARGET_FILE:athrill-machine-test> "${_machine_config}"

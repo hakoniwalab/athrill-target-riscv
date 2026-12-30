@@ -1,13 +1,13 @@
 # RISC-V target configuration
 
-This page covers parameters read by the Athrill RISC-V target for the AIFoundry Erbium board. Command-line options,
+This page covers parameters read by the Athrill RISC-V target. Command-line options,
 the memory configuration, the device-configuration grammar, and common parameters are in the
 [Athrill core configuration reference](https://github.com/toppers/athrill/blob/master/docs/configuration.md).
 
-The target has one RV64 core. Erbium firmware normally sets `DEVICE_CPU_FREQ 200` and names the board's Devicetree
+Each machine has one core. Erbium firmware normally sets `DEVICE_CPU_FREQ 200` and names the board's Devicetree
 with `DEVICE_CONFIG_DEVICE_TREE`. Paths are resolved from the process working directory.
 
-## Common core parameter used by the target
+## Common core parameters used by the target
 
 | Key | RISC-V behavior | Default and dependency | Example line |
 | --- | --- | --- | --- |
@@ -20,6 +20,23 @@ ignored without a message. Zephyr's `arch_cpu_idle` on the Erbium board polls `m
 `examples/zephyr/run.sh` sets it as the idle function. `DEVICE_CONFIG_SPIN_HALT 1` recognizes `JAL x0, 0`
 and compressed `C.J` to self when no interrupt is ready. Both behaviors and their clock-skip dependency are described
 on the core page.
+
+## JIT
+
+Build with `-DATHRILL_ENABLE_JIT=ON` and set `DEVICE_CONFIG_RISCV_JIT 1` in the device configuration
+to enable the JIT on RV32, ESP32-C3 or RV64. The default is off. With
+`-DATHRILL_ENABLE_MULTI_INSTANCE=ON`, each machine has its own setting and code cache.
+Keep the setting the same when restoring an [ESP32-C3 snapshot](snapshot.md).
+
+The JIT translates a block on its first full run. `DEVICE_CONFIG_RISCV_JIT_MIN_LENGTH` sets the
+minimum number of instructions per translated block and defaults to 1. Integer arithmetic,
+logic, shifts, branches and jumps have native paths. On RV32 and ESP32-C3, integer loads and
+stores can run directly on cached RAM and ROM pages. RV64 Erbium also supports native
+single-precision loads and stores. Device accesses and SYSTEM instructions use the C executor.
+Instruction tracing selects the single-instruction path.
+
+On the ESP32-C3 the JIT also runs while the program uses a CPU clock below 160 MHz. A change of the CPU
+clock translates the blocks again, because their code holds the clocks per instruction.
 
 ## Board (Devicetree)
 

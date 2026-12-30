@@ -8,12 +8,17 @@ riscv_state.c TargetCoreType.real_elaps unused by the RISC-V executor
 riscv_state.c TargetCoreType.current_code instruction pointer into host memory
 riscv_state.c TargetCoreType.decoded_code instruction scratch
 riscv_state.c TargetCoreType.access_fault cleared before executing the next instruction
+riscv_state.c TargetCoreType.end_block cleared before executing the next block
+riscv_state.c TargetCoreType.code_changed cleared before a block of instructions runs
 riscv_state.c TargetCoreType.counter_events sampled anew at instruction start # only esp32c3
 riscv_state.c TargetCoreType.counter_mode sampled anew at instruction start # only esp32c3
 riscv_state.c TargetCoreType.counter_inhibit sampled anew at instruction start # only rv32
 riscv_state.c TargetCoreType.pmp_epoch cache generation
 riscv_state.c TargetCoreType.pmp_table derived from PMP registers
+riscv_state.c TargetCoreType.pmp_read_page cached read permission # only rv32 esp32c3
+riscv_state.c TargetCoreType.pmp_write_page cached write permission # only rv32 esp32c3
 riscv_state.c TargetCoreType.memory_window host pointer and cached permissions
+riscv_state.c TargetCoreType.jit_memory read and write page tables rebuilt after restore # only rv32 esp32c3 jit
 riscv_state.c TargetCoreType.decode_pages rebuilt from memory
 riscv_state.c TargetCoreType.decode_lo range of decoded pages
 riscv_state.c TargetCoreType.decode_hi range of decoded pages
@@ -25,6 +30,7 @@ device.c TargetCpuStateType.device visited by target_cpu_state and target_device
 device.c TargetCpuStateType.trace_enabled active tracing refuses a save
 device.c TargetCpuStateType.trace_sequence active tracing refuses a save
 device.c TargetCpuStateType.final_registered host exit handler
+device.c TargetCpuStateType.jit host code; a restored machine begins without blocks
 device.c RiscvDeviceState.failed a failed machine refuses a save
 device.c RiscvDeviceState.exdev_initialized external devices run only in the process machine
 device.c RiscvDeviceState.serial_escape debugger input

@@ -31,6 +31,7 @@ jobs:
             builds: |
               machines -DRISCV_XLEN=32 -DRISCV_ESP32C3=ON -DATHRILL_ENABLE_MULTI_INSTANCE=ON -DATHRILL_DEVICE_ENABLE_TICK_SKIP=ON
               single -DRISCV_XLEN=32 -DRISCV_ESP32C3=ON
+              jit -DRISCV_XLEN=32 -DRISCV_ESP32C3=ON -DATHRILL_ENABLE_MULTI_INSTANCE=ON -DATHRILL_ENABLE_JIT=ON
           # Erbium, and RV32 without a chip
           - chip: rv64
             builds: |

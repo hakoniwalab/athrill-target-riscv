@@ -38,6 +38,7 @@ DEVICE_CONFIG_CONSOLE_STDIN 0
 DEVICE_CONFIG_BUTTON_EVENTS {{BUTTONS{i}}}
 DEBUG_FUNC_ENABLE_SKIP_CLOCK {args.skip}
 DEVICE_CONFIG_DEVICE_TICK_SKIP {args.skip}
+DEVICE_CONFIG_RISCV_JIT {int(args.jit)}
 """)
         logs.append(work / f"console{i}.txt")
         command += ["--machine", "-c1", "-m", args.memory, "-d", settings,
@@ -52,6 +53,8 @@ DEVICE_CONFIG_DEVICE_TICK_SKIP {args.skip}
                 return None
     if result.returncode or len(finals) != 2:
         raise AssertionError(f"{result.stdout[-500:]!r} {result.stderr[-1000:]!r}")
+    if (b"JIT blocks run=" in result.stderr) != args.jit:
+        raise AssertionError("JIT blocks did not run as asked")
     return [p.read_bytes() for p in logs], finals
 
 
@@ -200,6 +203,7 @@ def main():
     for name in ("exe", "memory", "board", "guest"):
         parser.add_argument(name, type=lambda s: Path(s).resolve())
     parser.add_argument("skip", type=int, choices=[0, 1])
+    parser.add_argument("--jit", action="store_true")
     args = parser.parse_args()
     start = time.monotonic()
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:

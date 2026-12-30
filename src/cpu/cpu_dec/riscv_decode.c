@@ -1,4 +1,7 @@
 #include "riscv_decode.h"
+#ifdef ATHRILL_ENABLE_JIT
+#include "riscv_jit.h"
+#endif
 #include <stdlib.h>
 #include <stdatomic.h>
 #include <pthread.h>
@@ -297,6 +300,9 @@ RiscvDecodedInsn *riscv_decode_slot(TargetCoreType *core, uint64 pc)
 			return NULL;
 		}
 		(*slot)->base = base;
+#if defined(ATHRILL_ENABLE_JIT) && CPU_CONFIG_XLEN == 32
+		riscv_jit_page_decoded(core, base);
+#endif
 		if ((core->decode_hi == 0U) || (base < core->decode_lo)) {
 			core->decode_lo = base;
 		}
@@ -320,6 +326,14 @@ void riscv_decode_cache_clear(TargetCoreType *core)
 #ifdef ATHRILL_ENABLE_JIT
 	riscv_jit_code_changed();
 #endif
+}
+
+/* A store that overwrites code on the page the core is running ends the block it is in. */
+static void note_code_changed(TargetCoreType *core, const RiscvDecodePage *page)
+{
+	if (page == riscv_decode_page(core, core->reg.pc)) {
+		core->code_changed = TRUE;
+	}
 }
 
 void riscv_decode_cache_invalidate_pages(
@@ -349,6 +363,7 @@ void riscv_decode_cache_invalidate_pages(
 		if (entry->valid && (entry->pc <= last) && (entry->pc + entry->length > address)) {
 			entry->valid = 0U;
 			page->generation++;
+			note_code_changed(core, page);
 #ifdef ATHRILL_ENABLE_JIT
 			riscv_jit_code_changed();
 #endif
@@ -392,6 +407,7 @@ static std_bool invalidate_range(TargetCoreType *core, uint64 start, uint64 end)
 		if (dropped) {
 			/* The core may still be executing an instruction on this page. */
 			page->generation++;
+			note_code_changed(core, page);
 			changed = TRUE;
 		}
 	}

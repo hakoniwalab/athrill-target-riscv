@@ -8,11 +8,16 @@ athrill3 is stopped as soon as the expected line appears or the wall-clock
 timeout expires.
 """
 import argparse
+from pathlib import Path
 import queue
+import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+
+import console
 
 
 def parse_args():
@@ -25,6 +30,7 @@ def parse_args():
                         help="line that marks success")
     parser.add_argument("--clocks", type=int,
                         help="athrill3 -t limit for background runs")
+    parser.add_argument("--compare-jit", action="store_true")
     parser.add_argument("--command", action="append", default=[],
                         help="debugger command for an interactive run (repeatable)")
     parser.add_argument("--timeout", type=float, default=60.0,
@@ -82,9 +88,36 @@ def run(args):
     return output.decode(errors="replace")
 
 
+def compare_jit(args):
+    """Let both guests reach the clock limit so the final state is available."""
+    command = build_command(args)
+    with tempfile.TemporaryDirectory() as directory:
+        config = Path(directory) / "jit.txt"
+        config.write_text(Path(args.device_config).read_text() + "\nDEVICE_CONFIG_RISCV_JIT 1\n")
+        for jit in (False, True):
+            if jit:
+                command[command.index("-d") + 1] = str(config)
+            result = console.run(command, timeout=args.timeout)
+            final = re.findall(rb"^FINAL .+$", result.stderr, re.M)
+            clock = re.search(rb"EXIT for timeout\((\d+)\)\.\n$", result.stdout)
+            if result.returncode != 1 or len(final) != 1 or not clock:
+                raise SystemExit(f"Unexpected end of run: {result.stdout[-1000:]!r}\n{result.stderr[-1000:]!r}")
+            if not jit:
+                reference = result.stdout, final
+                continue
+            report = re.search(rb"^INFO: JIT blocks run=[1-9]\d* .*$", result.stderr, re.M)
+            if not report:
+                raise SystemExit("Missing executed JIT blocks")
+            if (result.stdout, final) != reference:
+                raise SystemExit(f"Console, final clock or state differs: {reference!r}\n{result.stdout!r}\n{final!r}")
+            print(report[0].decode())
+            print(final[0].decode())
+            return result.stdout.decode(errors="replace")
+
+
 def main():
     args = parse_args()
-    output = run(args)
+    output = compare_jit(args) if args.compare_jit else run(args)
     sys.stdout.write(output)
     before_marker = output.split(args.expect, 1)[0]
     if args.expect not in output:

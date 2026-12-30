@@ -2,6 +2,9 @@
 #include "cpu.h"
 #include "mpu.h"
 #include "riscv_decode.h"
+#if defined(ATHRILL_ENABLE_JIT) && CPU_CONFIG_XLEN == 32
+#include "riscv_jit.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -73,6 +76,9 @@ std_bool esp32c3_share_memory(uint32 data_address, uint32 code_address, uint32 s
 #ifdef ATHRILL_ENABLE_MULTI_INSTANCE
 	device->shared_regions[device->shared_count++] = (uint32)(data - mpu_address_map.dynamic_map);
 #endif
+#if defined(ATHRILL_ENABLE_JIT) && CPU_CONFIG_XLEN == 32
+	riscv_jit_memory_clear(&virtual_cpu.cores[0].core);
+#endif
 	free(data->data);
 	data->data = bytes;
 	return TRUE;
@@ -108,6 +114,9 @@ void esp32c3_release_memory(void)
 	MpuAddressRegionType *regions = mpu_address_map.dynamic_map;
 
 	/* The core frees each region. Only the instruction region owns the buffer. */
+#if defined(ATHRILL_ENABLE_JIT) && CPU_CONFIG_XLEN == 32
+	riscv_jit_memory_clear(&virtual_cpu.cores[0].core);
+#endif
 	while (device->shared_count != 0U) {
 		uint32 index = device->shared_regions[--device->shared_count];
 		regions[index].data = NULL;

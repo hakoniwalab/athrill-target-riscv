@@ -9,11 +9,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import console as console_output
 
 
-def run(exe, memory, config, elf, plugin, batch, skip):
+def run(exe, memory, config, elf, plugin, batch, skip, jit):
     label = f"plugin={bool(plugin)} batch={batch or 'default'} skip={skip}"
     with tempfile.TemporaryDirectory() as directory:
         settings = Path(directory) / "device.txt"
         text = Path(config).read_text() + f"DEBUG_FUNC_ENABLE_SKIP_CLOCK {skip}\n"
+        if jit:
+            text += "DEVICE_CONFIG_RISCV_JIT 1\n"
         if batch:
             text += f"DEBUG_FUNC_MAX_BATCH_CLOCKS {batch}\n"
         if plugin:
@@ -30,18 +32,24 @@ def run(exe, memory, config, elf, plugin, batch, skip):
             console.count(b"." * 128 + b"\nUART ") != 2 or
             b"RX 00000002 00004142 " not in console or b"RX after 00000000 00000001 " not in console):
         raise SystemExit(f"{label} exit={result.returncode}\n{result.stdout[-1000:]!r}\n{result.stderr[-1000:]!r}")
+    if jit and batch is None:
+        report = re.search(rb"^INFO: JIT blocks run=[1-9]\d* .*$", result.stderr, re.M)
+        if not report:
+            raise SystemExit(f"{label} no JIT blocks executed")
+        print(report[0].decode())
     print(f"{label} ticks={int(ticks[1])}")
     return console + final[0] + b"\n", int(ticks[1])
 
 
 def main():
-    exe, memory, config, elf, *plugins = sys.argv[1:]
-    reference = None
+    jit = sys.argv[1] == "--jit"
+    exe, memory, config, elf, *plugins = sys.argv[2 if jit else 1:]
+    reference = run(exe, memory, config, elf, None, 1, 0, False)[0] if jit else None
     counts = {}
     for plugin in [None, *plugins]:
         for batch in (1, 2, 7, None):
             for skip in (0, 1):
-                output, ticks = run(exe, memory, config, elf, plugin, batch, skip)
+                output, ticks = run(exe, memory, config, elf, plugin, batch, skip, jit)
                 if reference is None:
                     reference = output
                     print(reference.decode())
