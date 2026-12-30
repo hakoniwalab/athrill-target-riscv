@@ -11,8 +11,8 @@ static inline int store_value(
 	const RiscvDecodedInsn *decoded,
 	uint32 width)
 {
-	uint64 address = core->reg.x[decoded->rs1] + decoded->immediate;
-	uint64 value = core->reg.x[decoded->rs2];
+	uint64 address = (RiscvReg)(core->reg.x[decoded->rs1] + decoded->immediate);
+	RiscvReg value = core->reg.x[decoded->rs2];
 	Std_ReturnType error = STD_E_OK;
 	uint32 index;
 	uint8 *pointer;
@@ -52,7 +52,7 @@ static inline int store_value(
 		error = bus_put_data32(core->core_id, address, (uint32)value);
 		if ((error == STD_E_OK) && (width == 8U)) {
 			error = bus_put_data32(
-				core->core_id, address + 4U, (uint32)(value >> 32U));
+				core->core_id, address + 4U, (uint32)((uint64)value >> 32U));
 		}
 	}
 	if (error != STD_E_OK) {

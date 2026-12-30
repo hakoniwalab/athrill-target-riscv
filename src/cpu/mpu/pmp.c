@@ -11,7 +11,7 @@
 
 static uint8 pmp_cfg(const TargetCoreType *core, unsigned index)
 {
-    return (uint8)(core->reg.csr.pmpcfg[index / 8U] >> ((index % 8U) * 8U));
+    return (uint8)((uint64)core->reg.csr.pmpcfg[index / 8U] >> ((index % 8U) * 8U));
 }
 
 static std_bool pmp_range(const TargetCoreType *core, unsigned i, uint64 *lo, uint64 *hi)
@@ -20,7 +20,7 @@ static std_bool pmp_range(const TargetCoreType *core, unsigned i, uint64 *lo, ui
     uint64 a = core->reg.csr.pmpaddr[i];
     switch (cfg & PMP_A_MASK) {
     case PMP_A_TOR:
-        *lo = i == 0 ? 0 : core->reg.csr.pmpaddr[i - 1] << 2;
+        *lo = i == 0 ? 0 : (uint64)core->reg.csr.pmpaddr[i - 1] << 2;
         *hi = a << 2;
         return TRUE;
     case PMP_A_NA4:
@@ -90,13 +90,13 @@ std_bool riscv_pmp_check(const TargetCoreType *core, uint64 addr, uint32 size, C
     return core->reg.privilege == RISCV_PRIV_M;
 }
 
-void riscv_raise_exception(TargetCoreType *core, uint64 cause, uint64 tval)
+void riscv_raise_exception(TargetCoreType *core, RiscvReg cause, RiscvReg tval)
 {
-    uint64 old = core->reg.csr.mstatus;
+    RiscvReg old = core->reg.csr.mstatus;
     core->reg.csr.mepc = core->reg.pc;
     core->reg.csr.mcause = cause;
     core->reg.csr.mtval = tval;
-    old = (old & ~(3ULL << 11)) | ((uint64)core->reg.privilege << 11);
+    old = (old & ~(3ULL << 11)) | ((RiscvReg)core->reg.privilege << 11);
     if (old & (1ULL << 3)) old |= 1ULL << 7; else old &= ~(1ULL << 7);
     old &= ~(1ULL << 3);
     core->reg.csr.mstatus = old;
@@ -104,9 +104,9 @@ void riscv_raise_exception(TargetCoreType *core, uint64 cause, uint64 tval)
     core->reg.pc = core->reg.csr.mtvec & ~3ULL;
 }
 
-void riscv_raise_interrupt(TargetCoreType *core, uint64 cause)
+void riscv_raise_interrupt(TargetCoreType *core, RiscvReg cause)
 {
-    riscv_raise_exception(core, (1ULL << 63) | cause, 0);
+    riscv_raise_exception(core, (RiscvReg)((1ULL << 63) | cause), 0);
     if ((core->reg.csr.mtvec & 3U) == 1U)
         core->reg.pc = (core->reg.csr.mtvec & ~3ULL) + 4U * cause;
 }

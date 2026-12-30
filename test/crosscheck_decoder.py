@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-check Athrill's decoder against GNU objdump (independent opcode tables).
+"""Cross-check Athrill's decoder against GNU or LLVM objdump.
 
 GNU binutils keeps its own RISC-V opcode tables (opcodes/riscv-opc.c), so it
 is an independent reference for the decoder generated from riscv-opcodes and
@@ -18,6 +18,7 @@ for the hand-written compressed expansion table.
     rd = x0 or a zero shift) expand to instructions with no effect.
 
 usage: crosscheck_decoder.py --dump build/athrill-decoder-dump
+       [--xlen {32,64}] [--llvm-objdump PATH]
        [--image athrill-riscv-toolchain:ubuntu24] [--random 200000] [--seed 1]
 """
 import argparse
@@ -33,34 +34,61 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 OBJDUMP = "riscv64-unknown-elf-objdump"
 # Compressed encodings of extensions Athrill does not implement (D, Zcb...).
 NOT_IMPLEMENTED_COMPRESSED = re.compile(r"^(fld|fsd|fldsp|fsdsp|c\.fld|c\.fsd|c\.fldsp|c\.fsdsp)\b")
+RV32_FLOAT_COMPRESSED = {"c.flw", "c.fsw", "c.flwsp", "c.fswsp"}
 
 
-def enabled_instructions():
+def enabled_instructions(xlen):
     """(name, mask, match) for each instruction in Athrill's decoder table."""
-    table = (ROOT / "src/cpu/cpu_dec/riscv_instruction_table.c").read_text()
+    suffix = "_rv32" if xlen == 32 else ""
+    table = (ROOT / f"src/cpu/cpu_dec/riscv_instruction_table{suffix}.c").read_text()
     entries = re.findall(r"\{\s*(0x[0-9a-fA-F]+)U,\s*(0x[0-9a-fA-F]+)U,[^}]*?op_exec_\w+,\s*\"([a-z0-9_.]+)\"",
                          table)
     return [(name, int(mask, 16), int(match, 16)) for mask, match, name in entries]
 
 
-def objdump(image, words, size, aliases):
+def llvm_disassemble(args, path, options):
+    elf = path.with_suffix(".elf")
+    objcopy = args.llvm_objdump.with_name("llvm-objcopy")
+    subprocess.run([objcopy, "-I", "binary", "-O", f"elf{args.xlen}-littleriscv",
+                    path, elf], check=True)
+    # -D also disassembles the ELF string and symbol tables, whose addresses
+    # overlap the input words. Keep only the section created from the binary.
+    features = "+m,+c" if args.xlen == 32 else "+m,+c,+f"
+    return subprocess.run(
+        [args.llvm_objdump, "-D", f"--triple=riscv{args.xlen}", f"--mattr={features}",
+         "-j", ".data", "--disassemble-zeroes", "--no-show-raw-insn", *options, elf],
+        check=True, stdout=subprocess.PIPE, text=True).stdout
+
+
+def objdump(args, words, size, aliases):
     """Disassemble the words (size 2 or 4 bytes) and return one text per word."""
     fmt = "<H" if size == 2 else "<I"
     with tempfile.TemporaryDirectory() as directory:
         path = pathlib.Path(directory) / "words.bin"
         path.write_bytes(b"".join(struct.pack(fmt, word) for word in words))
         options = [] if aliases else ["-M", "no-aliases"]
-        output = subprocess.run(
-            ["docker", "run", "--rm", "-v", f"{directory}:/data:ro", image,
-             OBJDUMP, "-D", "-b", "binary", "-m", "riscv:rv64", *options, "/data/words.bin"],
-            check=True, stdout=subprocess.PIPE, text=True).stdout
+        if args.llvm_objdump:
+            output = llvm_disassemble(args, path, options)
+        else:
+            output = subprocess.run(
+                ["docker", "run", "--rm", "-v", f"{directory}:/data:ro", args.image,
+                 OBJDUMP, "-D", "-b", "binary", "-m", f"riscv:rv{args.xlen}",
+                 *options, "/data/words.bin"],
+                check=True, stdout=subprocess.PIPE, text=True).stdout
+    pattern = (r"\s*([0-9a-f]+):\s+(.*)$" if args.llvm_objdump else
+               r"\s*([0-9a-f]+):\s+[0-9a-f]+\s+(.*)$")
     texts = {}
     for line in output.splitlines():
-        match = re.match(r"\s*([0-9a-f]+):\s+([0-9a-f]+)\s+(.*)$", line)
+        match = re.match(pattern, line)
         if match:
             address = int(match.group(1), 16)
-            text = match.group(3).strip()
-            texts[address // size] = normalise(text, address) if aliases else text
+            text = match.group(2).strip()
+            if args.llvm_objdump:
+                text = re.sub(r"\s+<[^>]+>$", "", text)
+                text = re.sub(r",\s+", ",", text)
+            texts[address // size] = normalise(text, address, args) if aliases else text
+    if args.llvm_objdump:
+        return [texts[index] for index in range(len(words))]
     return [texts.get(index, "") for index in range(len(words))]
 
 
@@ -74,7 +102,7 @@ SAME_MEANING = [
 ]
 
 
-def normalise(text, address):
+def normalise(text, address, args):
     """Make objdump text independent of where the word was placed."""
     text = re.sub(r"\s+#.*$", "", text)
     text = re.sub(r"\s+", " ", text)
@@ -82,8 +110,14 @@ def normalise(text, address):
     if parts[0] in BRANCHES and len(parts) == 2:
         operands = parts[1].split(",")
         target = int(operands[-1], 16)
-        operands[-1] = f"pc{target - address:+d}"
+        offset = target - address
+        if args.llvm_objdump and offset >= 1 << (args.xlen - 1):
+            offset -= 1 << args.xlen
+        operands[-1] = f"pc{offset:+d}"
         text = parts[0] + " " + ",".join(operands)
+    if args.llvm_objdump:
+        # LLVM keeps the compressed mnemonic on zero-immediate HINTs.
+        text = re.sub(r"^c\.(addi|slli|srli|srai) (\w+),0x0$", r"\1 \2,\2,0", text)
     for pattern, replacement in SAME_MEANING:
         text = re.sub(pattern, replacement, text)
     return text
@@ -93,17 +127,20 @@ def athrill(dump, kind, words):
     request = "".join(f"{kind} {word:x}\n" for word in words)
     output = subprocess.run([dump], input=request, check=True,
                             stdout=subprocess.PIPE, text=True).stdout
-    return [line.split() for line in output.splitlines()]
+    rows = [line.split() for line in output.splitlines()]
+    if len(rows) != len(words):
+        raise ValueError(f"decoder returned {len(rows)} rows for {len(words)} inputs")
+    return rows
 
 
 def mnemonic(text):
     first = text.split()[0] if text else ""
-    return "" if first.startswith(".") or first == "unimp" else first
+    return "" if first.startswith(".") or first in ("unimp", "<unknown>") else first
 
 
 def check_words(args, failures):
     generator = random.Random(args.seed)
-    instructions = enabled_instructions()
+    instructions = enabled_instructions(args.xlen)
     enabled = {name.replace("_", ".") for name, _, _ in instructions}
     words = []
     for _, mask, match in instructions:
@@ -116,14 +153,20 @@ def check_words(args, failures):
         if name != "ILLEGAL":
             failures.append(f"w {word}: athrill {name}, but the word starts a longer instruction")
     ours = athrill(args.dump, "w", words)
-    theirs = objdump(args.image, words, 4, aliases=False)
+    theirs = objdump(args, words, 4, aliases=False)
     checked = 0
     for (_, word, name), text in zip(ours, theirs):
         reference = mnemonic(text)
         mine = "" if name == "ILLEGAL" else name.replace("_", ".")
         if mine:
             checked += 1
+            # Reserved fence fields are ignored (executed as a plain fence).
             if mine in ("fence", "fence.i") and reference == "":
+                continue
+            # LLVM does not name the reserved rounding modes; Athrill decodes
+            # them and raises the illegal instruction when they execute.
+            if (args.llvm_objdump and mine.endswith(".s") or ".s." in mine) and reference == "" \
+                    and (int(word, 16) >> 12) & 7 in (5, 6):
                 continue
             if mine != reference:
                 failures.append(f"w {word}: athrill {mine}, objdump '{text}'")
@@ -145,7 +188,7 @@ def is_hint(row, plain):
     instruction whose only effect is writing rd, with rd = x0.
     """
     expanded = int(row[2], 16)
-    if plain.split()[0] not in HINT_NAMES:
+    if not plain or plain.split()[0] not in HINT_NAMES:
         return False
     return ((expanded >> 7) & 31) == 0 and (expanded & 0x7f) in NO_EFFECT_WITH_RD_X0
 
@@ -153,10 +196,10 @@ def is_hint(row, plain):
 def check_compressed(args, failures):
     halfwords = [value for value in range(0x10000) if (value & 3) != 3]
     ours = athrill(args.dump, "c", halfwords)
-    compressed_text = objdump(args.image, halfwords, 2, aliases=True)
-    compressed_plain = objdump(args.image, halfwords, 2, aliases=False)
+    compressed_text = objdump(args, halfwords, 2, aliases=True)
+    compressed_plain = objdump(args, halfwords, 2, aliases=False)
     expanded = [int(row[2], 16) for row in ours if len(row) == 4]
-    expanded_text = iter(objdump(args.image, expanded, 4, aliases=True))
+    expanded_text = iter(objdump(args, expanded, 4, aliases=True))
     checked = 0
     for row, text, plain in zip(ours, compressed_text, compressed_plain):
         reference = mnemonic(text)
@@ -167,6 +210,8 @@ def check_compressed(args, failures):
                 failures.append(f"c {row[1]}: athrill expands to {row[2]} '{mine}', objdump '{text}'")
         elif plain.startswith("c.addi16sp") and plain.endswith(",0"):
             continue
+        elif args.xlen == 32 and mnemonic(plain) in RV32_FLOAT_COMPRESSED:
+            continue
         elif reference and not NOT_IMPLEMENTED_COMPRESSED.match(mnemonic(plain)):
             failures.append(f"c {row[1]}: athrill ILLEGAL, objdump '{text}' ('{plain}')")
     print(f"16-bit: {len(halfwords)} halfwords, {checked} expanded by Athrill")
@@ -175,6 +220,8 @@ def check_compressed(args, failures):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dump", required=True)
+    parser.add_argument("--xlen", type=int, choices=(32, 64), default=64)
+    parser.add_argument("--llvm-objdump", type=pathlib.Path)
     parser.add_argument("--image", default="athrill-riscv-toolchain:ubuntu24")
     parser.add_argument("--random", type=int, default=200000)
     parser.add_argument("--seed", type=int, default=1)

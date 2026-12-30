@@ -8,11 +8,11 @@ static sint16 decode_heads[RISCV_OPCODE_COUNT][RISCV_FUNCT3_COUNT];
 static sint16 decode_links[128];
 static int decode_initialized;
 
-static uint64 sign_extend(uint64 value, uint32 width)
+static RiscvReg sign_extend(RiscvReg value, uint32 width)
 {
-	uint32 shift = 64U - width;
+	uint32 shift = CPU_CONFIG_XLEN - width;
 
-	return (uint64)((sint64)(value << shift) >> shift);
+	return (RiscvReg)((RiscvSreg)(value << shift) >> shift);
 }
 
 static uint32 compressed_register(
@@ -124,9 +124,9 @@ std_bool riscv_expand_compressed(uint16 instruction, uint32 *expanded)
 	return FALSE;
 }
 
-static uint64 decode_immediate(uint32 instruction, uint8 kind)
+static RiscvReg decode_immediate(uint32 instruction, uint8 kind)
 {
-	uint64 value;
+	RiscvReg value;
 
 	switch (kind) {
 	case RISCV_IMMEDIATE_I:
@@ -137,7 +137,7 @@ static uint64 decode_immediate(uint32 instruction, uint8 kind)
 		value |= (instruction >> 7U) & 31U;
 		return sign_extend(value, 12U);
 	case RISCV_IMMEDIATE_B:
-		value = ((uint64)instruction >> 31U) << 12U;
+		value = ((RiscvReg)instruction >> 31U) << 12U;
 		value |= ((instruction >> 7U) & 1U) << 11U;
 		value |= ((instruction >> 25U) & 63U) << 5U;
 		value |= ((instruction >> 8U) & 15U) << 1U;
@@ -146,7 +146,7 @@ static uint64 decode_immediate(uint32 instruction, uint8 kind)
 		value = instruction & 0xfffff000U;
 		return sign_extend(value, 32U);
 	case RISCV_IMMEDIATE_J:
-		value = ((uint64)instruction >> 31U) << 20U;
+		value = ((RiscvReg)instruction >> 31U) << 20U;
 		value |= instruction & 0x000ff000U;
 		value |= ((instruction >> 20U) & 1U) << 11U;
 		value |= ((instruction >> 21U) & 1023U) << 1U;

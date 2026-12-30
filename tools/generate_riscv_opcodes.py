@@ -16,6 +16,8 @@ import sys
 COMMIT = "f24ac23ec9fa947011781a09cd6fd25a7c36dc45"
 EXTENSIONS = ["rv_i", "rv64_i", "rv_m", "rv64_m", "rv_f", "rv64_f",
               "rv_c", "rv64_c", "rv_zicsr", "rv_zifencei", "rv_system"]
+RV32_EXTENSIONS = ["rv_i", "rv32_i", "rv_m", "rv_c", "rv32_c",
+                   "rv_zicsr", "rv_zifencei", "rv_system"]
 ENABLED = """lui auipc jal jalr beq bne blt bge bltu bgeu lb lh lw lbu lhu
 lwu ld sb sh sw sd addi slti sltiu xori ori andi slli srli srai add sub sll
 slt sltu xor srl sra or and mul mulh mulhsu mulhu div divu rem remu addiw
@@ -134,11 +136,11 @@ def immediate(fields):
     return "RISCV_IMMEDIATE_NONE"
 
 
-def write_table(path, instructions, header):
+def write_table(path, instructions, header, enabled):
     lines = [header, '#include "riscv_decode.h"\n\n',
              "const RiscvDispatchEntry riscv_instruction_table[] = {\n"]
     entries = []
-    for mnemonic in ENABLED:
+    for mnemonic in enabled:
         data = instructions[mnemonic]
         function = mnemonic.replace(".", "_")
         display_name = mnemonic.replace("_", ".")
@@ -209,19 +211,18 @@ def register_recipe(value, ranges):
     return (kind, lo, hi - lo + 1)
 
 
-def write_compressed(path, instructions, header, ranges, latex):
-    """Write RV64C expansion rows entirely from upstream encoding metadata."""
-    missing = sorted(name for name in COMPRESSED_EXPANSIONS
-                     if name not in instructions)
+def write_compressed(path, instructions, header, ranges, latex, expansions):
+    """Write compressed expansion rows from upstream encoding metadata."""
+    missing = sorted(name for name in expansions if name not in instructions)
     if missing:
         raise SystemExit("missing compressed definitions: " + ", ".join(missing))
     entries = []
-    for name, semantic in COMPRESSED_EXPANSIONS.items():
+    for name, semantic in expansions.items():
         data = instructions[name]
         base, rd, rs1, rs2, kind = semantic
         slices, width, nonzero = immediate_slices(
             data["variable_fields"], ranges, latex)
-        # RV64 shift amount zero is legal.  c.nop's zero immediate is its
+        # Shift amount zero is legal.  c.nop's zero immediate is its
         # canonical encoding, despite the shared upstream nz field name.
         if name in ("c_nop", "c_addi", "c_srli", "c_srai", "c_slli"):
             nonzero = False
@@ -277,16 +278,21 @@ def write_compressed(path, instructions, header, ranges, latex):
     path.write_text("".join(body))
 
 
+def load_instructions(root, extensions, *options):
+    subprocess.run(
+        [sys.executable, "-c", "from riscv_opcodes.parse import main; main()",
+         *options, *extensions], cwd=root,
+        env={**os.environ, "PYTHONPATH": str(root / "src")}, check=True)
+    return json.loads((root / "instr_dict.json").read_text())
+
+
 def main():
     root = pathlib.Path(sys.argv[1]).resolve()
     actual = subprocess.check_output(
         ["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
     if actual != COMMIT:
         raise SystemExit(f"expected riscv-opcodes {COMMIT}, got {actual}")
-    subprocess.run(
-        [sys.executable, "-c", "from riscv_opcodes.parse import main; main()",
-         "-c", *EXTENSIONS], cwd=root,
-        env={**os.environ, "PYTHONPATH": str(root / "src")}, check=True)
+    instructions = load_instructions(root, EXTENSIONS, "-c")
     destination = pathlib.Path(__file__).resolve().parents[1] / "src/cpu/cpu_dec"
     license_text = (root / "LICENSE").read_text().rstrip()
     header = notice(license_text, ENCODING_CONTENTS, "BSD-3-Clause")
@@ -298,13 +304,25 @@ def main():
     (destination / "riscv_encoding.h").write_text(
         header + "#ifndef RISCV_ENCODING_H\n#define RISCV_ENCODING_H\n\n" +
         "\n".join(definitions) + "\n\n#endif\n")
-    instructions = json.loads((root / "instr_dict.json").read_text())
+    table_header = notice(license_text, TABLE_CONTENTS, "BSD-3-Clause AND MIT")
+    compressed_header = notice(license_text, COMPRESSED_CONTENTS, "BSD-3-Clause AND MIT")
     write_table(destination / "riscv_instruction_table.c", instructions,
-                notice(license_text, TABLE_CONTENTS, "BSD-3-Clause AND MIT"))
+                table_header, ENABLED)
     ranges, latex = load_upstream_fields(root)
     write_compressed(destination / "riscv_compressed_table.c", instructions,
-                     notice(license_text, COMPRESSED_CONTENTS, "BSD-3-Clause AND MIT"),
-                     ranges, latex)
+                     compressed_header, ranges, latex, COMPRESSED_EXPANSIONS)
+
+    # Without the RV64 extensions, riscv-opcodes supplies the RV32 shift
+    # pseudo-ops under the ordinary shift names, with five-bit amounts.
+    rv32 = load_instructions(root, RV32_EXTENSIONS)
+    enabled = [name for name in ENABLED if name in rv32]
+    expansions = {name: semantic for name, semantic in COMPRESSED_EXPANSIONS.items()
+                  if name in rv32}
+    expansions["c_jal"] = ("jal", 1, None, None, "J")
+    write_table(destination / "riscv_instruction_table_rv32.c", rv32,
+                table_header, enabled)
+    write_compressed(destination / "riscv_compressed_table_rv32.c", rv32,
+                     compressed_header, ranges, latex, expansions)
 
 
 if __name__ == "__main__":

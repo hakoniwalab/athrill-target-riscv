@@ -1,7 +1,7 @@
 #ifndef ATHRILL_RISCV_TARGET_CPU_H
 #define ATHRILL_RISCV_TARGET_CPU_H
 
-#include "std_types.h"
+#include "riscv_xlen.h"
 
 #define ATHRILL_TARGET_ARCH "RV64IMFC"
 #define ATHRILL_TARGET_VERSION "0.1.0"
@@ -17,7 +17,7 @@ struct TargetCoreTypeTag;
 struct RiscvDecodedInsn;
 typedef int (*RiscvDecodedExecutor)(struct TargetCoreTypeTag *, const struct RiscvDecodedInsn *);
 typedef struct RiscvDecodedInsn {
-    uint64 pc, immediate;
+    RiscvReg pc, immediate;
     uint32 instruction;	/* the base instruction (compressed ones expanded) */
     uint32 raw;	/* the instruction bits in memory, compared on a cache hit */
     RiscvDecodedExecutor execute;
@@ -44,17 +44,17 @@ typedef struct RiscvDecodedInsn {
 } RiscvDecodedInsn;
 
 typedef struct {
-    uint64 mstatus, misa, mhartid, mtvec, mepc, mcause, mtval, mie, mip, mscratch;
-    uint64 medeleg, mideleg, mcounteren, menvcfg;
+    RiscvReg mstatus, misa, mhartid, mtvec, mepc, mcause, mtval, mie, mip, mscratch;
+    RiscvReg medeleg, mideleg, mcounteren, menvcfg;
     uint64 mcycle, minstret;
-    uint64 sstatus, sie, stvec, scounteren, sscratch, sepc, scause, stval, sip, satp;
-    uint64 pmpcfg[4];
-    uint64 pmpaddr[16];
+    RiscvReg sstatus, sie, stvec, scounteren, sscratch, sepc, scause, stval, sip, satp;
+    RiscvReg pmpcfg[4];
+    RiscvReg pmpaddr[16];
 } RiscvCsrType;
 
 typedef struct {
-    uint64 x[32];
-    uint64 pc;
+    RiscvReg x[32];
+    RiscvReg pc;
     uint64 f[32];
     uint32 fcsr;
     RiscvPrivilege privilege;

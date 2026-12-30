@@ -5,7 +5,7 @@
 #include "cpu_config.h"
 #include "pmp.h"
 
-int op_exec_memory_fault(TargetCoreType *core, uint64 address, uint64 cause)
+int op_exec_memory_fault(TargetCoreType *core, RiscvReg address, RiscvReg cause)
 {
 	riscv_raise_exception(core, cause, address);
 	core->access_fault = TRUE;
@@ -18,8 +18,8 @@ static inline int load_value(
 	uint32 width,
 	std_bool sign_extend)
 {
-	uint64 address = core->reg.x[decoded->rs1] + decoded->immediate;
-	uint64 value = 0U;
+	uint64 address = (RiscvReg)(core->reg.x[decoded->rs1] + decoded->immediate);
+	RiscvReg value = 0U;
 	uint32 low;
 	uint32 high;
 	uint32 index;

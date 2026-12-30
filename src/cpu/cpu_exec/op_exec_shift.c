@@ -3,7 +3,7 @@
 static int write_result(
 	TargetCoreType *core,
 	const RiscvDecodedInsn *decoded,
-	uint64 result)
+	RiscvReg result)
 {
 	if (decoded->rd != 0U) {
 		core->reg.x[decoded->rd] = result;
@@ -13,50 +13,50 @@ static int write_result(
 
 int op_exec_slli(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint32 shift = (uint32)decoded->immediate & 63U;
-	uint64 result = core->reg.x[decoded->rs1] << shift;
+	uint32 shift = (uint32)decoded->immediate & (CPU_CONFIG_XLEN - 1U);
+	RiscvReg result = core->reg.x[decoded->rs1] << shift;
 
 	return write_result(core, decoded, result);
 }
 
 int op_exec_srli(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint32 shift = (uint32)decoded->immediate & 63U;
-	uint64 result = core->reg.x[decoded->rs1] >> shift;
+	uint32 shift = (uint32)decoded->immediate & (CPU_CONFIG_XLEN - 1U);
+	RiscvReg result = core->reg.x[decoded->rs1] >> shift;
 
 	return write_result(core, decoded, result);
 }
 
 int op_exec_srai(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint32 shift = (uint32)decoded->immediate & 63U;
-	sint64 source = (sint64)core->reg.x[decoded->rs1];
+	uint32 shift = (uint32)decoded->immediate & (CPU_CONFIG_XLEN - 1U);
+	RiscvSreg source = (RiscvSreg)core->reg.x[decoded->rs1];
 
-	return write_result(core, decoded, (uint64)(source >> shift));
+	return write_result(core, decoded, (RiscvReg)(source >> shift));
 }
 
 int op_exec_sll(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint32 shift = (uint32)core->reg.x[decoded->rs2] & 63U;
-	uint64 result = core->reg.x[decoded->rs1] << shift;
+	uint32 shift = (uint32)core->reg.x[decoded->rs2] & (CPU_CONFIG_XLEN - 1U);
+	RiscvReg result = core->reg.x[decoded->rs1] << shift;
 
 	return write_result(core, decoded, result);
 }
 
 int op_exec_srl(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint32 shift = (uint32)core->reg.x[decoded->rs2] & 63U;
-	uint64 result = core->reg.x[decoded->rs1] >> shift;
+	uint32 shift = (uint32)core->reg.x[decoded->rs2] & (CPU_CONFIG_XLEN - 1U);
+	RiscvReg result = core->reg.x[decoded->rs1] >> shift;
 
 	return write_result(core, decoded, result);
 }
 
 int op_exec_sra(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint32 shift = (uint32)core->reg.x[decoded->rs2] & 63U;
-	sint64 source = (sint64)core->reg.x[decoded->rs1];
+	uint32 shift = (uint32)core->reg.x[decoded->rs2] & (CPU_CONFIG_XLEN - 1U);
+	RiscvSreg source = (RiscvSreg)core->reg.x[decoded->rs1];
 
-	return write_result(core, decoded, (uint64)(source >> shift));
+	return write_result(core, decoded, (RiscvReg)(source >> shift));
 }
 
 static uint32 immediate_word_shift(const RiscvDecodedInsn *decoded)

@@ -6,9 +6,9 @@
 void dbg_target_print_cpu(uint32 id)
 {
     unsigned i; TargetCoreType *c=&virtual_cpu.cores[id].core;
-    printf("***CPU<%u> RV64***\nPC 0x%016" PRIx64 " privilege %u\n",id,c->reg.pc,(unsigned)c->reg.privilege);
-    for(i=0;i<32;i++) printf("x%-2u 0x%016" PRIx64 "%c",i,c->reg.x[i],(i%4)==3?'\n':' ');
-    printf("mstatus 0x%016" PRIx64 " mtvec 0x%016" PRIx64 " mepc 0x%016" PRIx64 "\nmcause 0x%016" PRIx64 " mtval 0x%016" PRIx64 "\nmcycle 0x%016" PRIx64 " minstret 0x%016" PRIx64 "\n",c->reg.csr.mstatus,c->reg.csr.mtvec,c->reg.csr.mepc,c->reg.csr.mcause,c->reg.csr.mtval,c->reg.csr.mcycle,c->reg.csr.minstret);
+    printf("***CPU<%u> RV64***\nPC 0x%016" PRIx64 " privilege %u\n",id,(uint64)c->reg.pc,(unsigned)c->reg.privilege);
+    for(i=0;i<32;i++) printf("x%-2u 0x%016" PRIx64 "%c",i,(uint64)c->reg.x[i],(i%4)==3?'\n':' ');
+    printf("mstatus 0x%016" PRIx64 " mtvec 0x%016" PRIx64 " mepc 0x%016" PRIx64 "\nmcause 0x%016" PRIx64 " mtval 0x%016" PRIx64 "\nmcycle 0x%016" PRIx64 " minstret 0x%016" PRIx64 "\n",(uint64)c->reg.csr.mstatus,(uint64)c->reg.csr.mtvec,(uint64)c->reg.csr.mepc,(uint64)c->reg.csr.mcause,(uint64)c->reg.csr.mtval,c->reg.csr.mcycle,c->reg.csr.minstret);
 }
 void cpu_debug_print_mpu_status(uint32 id) { (void)id; }
 
@@ -87,10 +87,10 @@ uint32 dbg_target_gdb_reg_size(uint32 regno)
 	return (regno >= GDB_REG_F0 && regno < GDB_REG_CSR0) ? 4U : 8U;
 }
 
-static uint64 *csr_of(TargetCoreType *c, uint32 regno)
+static RiscvReg *csr_of(TargetCoreType *c, uint32 regno)
 {
 	RiscvCsrType *csr = &c->reg.csr;
-	uint64 *const table[] = {
+	RiscvReg *const table[] = {
 		&csr->mstatus, &csr->misa, &csr->mie, &csr->mtvec, &csr->mscratch,
 		&csr->mepc, &csr->mcause, &csr->mtval, &csr->mip, &csr->mhartid
 	};
@@ -118,7 +118,7 @@ static uint64 get_le(const uint8 *bytes, uint32 size)
 std_bool dbg_target_gdb_read_reg(uint32 core_id, uint32 regno, uint8 *bytes)
 {
 	TargetCoreType *c = &virtual_cpu.cores[core_id].core;
-	uint64 *csr;
+	RiscvReg *csr;
 
 	if (regno < GDB_REG_PC) {
 		put_le(bytes, (regno == 0U) ? 0U : c->reg.x[regno], 8U);
@@ -150,7 +150,7 @@ std_bool dbg_target_gdb_read_reg(uint32 core_id, uint32 regno, uint8 *bytes)
 std_bool dbg_target_gdb_write_reg(uint32 core_id, uint32 regno, const uint8 *bytes)
 {
 	TargetCoreType *c = &virtual_cpu.cores[core_id].core;
-	uint64 *csr;
+	RiscvReg *csr;
 
 	if (regno < GDB_REG_PC) {
 		if (regno != 0U) {

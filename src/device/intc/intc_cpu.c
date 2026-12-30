@@ -3,13 +3,13 @@
 void intc_set_local_interrupt(CoreIdType core_id, uint32 cause, std_bool level)
 {
 	TargetCoreType *core;
-	uint64 mask;
+	RiscvReg mask;
 
-	if ((core_id >= CPU_CONFIG_CORE_NUM) || (cause >= 64U)) {
+	if ((core_id >= CPU_CONFIG_CORE_NUM) || (cause >= CPU_CONFIG_XLEN)) {
 		return;
 	}
 	core = &virtual_cpu.cores[core_id].core;
-	mask = 1ULL << cause;
+	mask = (RiscvReg)1U << cause;
 	if (level) {
 		core->reg.csr.mip |= mask;
 	} else {
@@ -29,7 +29,7 @@ void intc_cpu_trigger_interrupt(CoreIdType core_id, int intno)
 
 std_bool intc_take_interrupt(TargetCoreType *core, uint32 *cause)
 {
-	uint64 pending = core->reg.csr.mip & core->reg.csr.mie;
+	RiscvReg pending = core->reg.csr.mip & core->reg.csr.mie;
 
 	if (!intc_interrupt_takeable(core)) {
 		return FALSE;
