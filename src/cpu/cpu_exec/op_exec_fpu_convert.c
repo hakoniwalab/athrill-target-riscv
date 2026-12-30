@@ -160,8 +160,8 @@ static int integer_to_fp(
 	std_bool unsigned_value,
 	std_bool long_value)
 {
-	const RiscvReg value = core->reg.x[decoded->rs1];
-	volatile float result;
+	uint64 value;
+	float result;
 	uint32 bits;
 	uint32 flags;
 	uint64 magnitude;
@@ -175,7 +175,7 @@ static int integer_to_fp(
 		riscv_raise_exception(core, 30U, decoded->instruction);
 		return RISCV_EXEC_TRAP;
 	}
-	fp_host_clear_flags();
+	value = fp_host_begin_integer(core->reg.x[decoded->rs1]);
 	if (unsigned_value && long_value) {
 		result = (float)value;
 	}
@@ -188,7 +188,7 @@ static int integer_to_fp(
 	else {
 		result = (float)(sint32)value;
 	}
-	flags = fp_host_flags();
+	flags = fp_host_end_conversion(&result);
 	bits = float_bits(result);
 	if (rounding == 4) {
 		magnitude = long_value ? value : (uint32)value;

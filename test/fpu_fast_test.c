@@ -209,7 +209,7 @@ static const Input *specific_inputs(size_t operation_index, size_t *count)
 	*count = sizeof(fused_inputs) / sizeof(fused_inputs[0]); return fused_inputs;
 }
 
-static std_bool hand_checks(void)
+static void hand_checks(void)
 {
 	struct { size_t operation; Input input; uint32 bits, new_flags; } checks[] = {
 		{ 0U, { 0x3f800000U, 0x3f800000U, 0U, "1 + 1 = 2" }, 0x40000000U, 0U },
@@ -229,10 +229,9 @@ static std_bool hand_checks(void)
 			r.retired != RISCV_EXEC_RETIRED || r.pc != 0x104U) {
 			printf("FAIL hand check %s: f4=%016" PRIx64 " fcsr=%08" PRIx32 "\n",
 				checks[i].input.name, r.destination, r.fcsr);
-			failures++; return FALSE;
+			failures++;
 		}
 	}
-	return TRUE;
 }
 static std_bool non_rne_check(const Operation *operation)
 {
@@ -541,9 +540,12 @@ int main(void)
 	printf("athrill-fpu-fast seed=0x%016" PRIx64 " random=%u edge-random=%u mode=%s\n",
 		(uint64)RANDOM_SEED, RANDOM_INPUTS, EDGE_INPUTS,
 		CPU_CONFIG_ERBIUM_COMPAT ? "Erbium" : "standard");
-	if (!hand_checks() || !conversion_checks() || !rounding_checks() || !erbium_input_denormal_check()) return 1;
-	for (i = 0U; i < sizeof(operations) / sizeof(operations[0]); i++)
-		if (!test_operation(i)) return 1;
+	/* All of them, also after a failure: each names the instructions that are wrong. */
+	hand_checks();
+	(void)conversion_checks();
+	(void)rounding_checks();
+	(void)erbium_input_denormal_check();
+	for (i = 0U; i < sizeof(operations) / sizeof(operations[0]); i++) (void)test_operation(i);
 	printf("%s\n", failures == 0U ? "SELFTEST PASS" : "SELFTEST FAIL");
 	return failures == 0U ? 0 : 1;
 }

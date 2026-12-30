@@ -98,7 +98,7 @@ static double fp_round_to_odd(double s, std_bool above)
  */
 static uint32 fp_flags_after_rounding(uint32 flags, uint32 bits, double exact)
 {
-	volatile float scaled;
+	float scaled;
 
 	if (((flags & FFLAG_UF) != 0U) && ((bits & 0x7fffffffU) == 0x00800000U)) {
 		scaled = (float)(exact * 0x1p64);
@@ -165,9 +165,9 @@ static int fp_binary(
 	char operation)
 {
 	int retired;
-	volatile float left;
-	volatile float right;
-	volatile float result;
+	float left;
+	float right;
+	float result;
 	double exact;
 	uint32 bits;
 	uint32 flags;
@@ -183,25 +183,25 @@ static int fp_binary(
 		fp_binary_fast(core, decoded, operation, left, right, &retired)) {
 		return retired;
 	}
-	fp_host_clear_flags();
+	fp_host_begin(&left, &right);
 	if (operation == '+') {
 		result = left + right;
-		flags = fp_host_flags();
+		flags = fp_host_end(&result, &left, &right);
 		exact = (double)left + (double)right;
 	}
 	else if (operation == '-') {
 		result = left - right;
-		flags = fp_host_flags();
+		flags = fp_host_end(&result, &left, &right);
 		exact = (double)left - (double)right;
 	}
 	else if (operation == '*') {
 		result = left * right;
-		flags = fp_host_flags();
+		flags = fp_host_end(&result, &left, &right);
 		exact = (double)left * (double)right;
 	}
 	else {
 		result = left / right;
-		flags = fp_host_flags();
+		flags = fp_host_end(&result, &left, &right);
 		exact = (double)left / (double)right;
 	}
 	bits = float_bits(result);
@@ -216,28 +216,47 @@ static int fp_binary(
 
 /*
  * left * right + addend as a double that rounds to the same float as the exact
- * value (fp_round_to_odd()). The product of two floats is exact in double. The
- * host's flags must be clear; they get those of the operation but underflow
- * and overflow, which come with the rounding to float.
+ * value (fp_round_to_odd()), and the flags of the operation without underflow
+ * and overflow, which come with the rounding to float. The product of two
+ * floats is exact in double.
  */
-static double fp_fused_exact(float left, float right, float addend, int rounding)
+static double fp_fused_exact(float left, float right, float addend, int rounding, uint32 *flags)
 {
-	volatile float factor = left;	/* keeps the operations after the clearing */
-	volatile double product = (double)factor * (double)right;
-	volatile double sum = product + (double)addend;
-	double exact = sum;
+	double product;
+	double sum;
 	double s;
 	double t;
 
-	if ((fp_host_flags() & FFLAG_NX) == 0U) {
-		return exact;
+	fp_host_begin(&left, &right);
+	FP_HOST_PASS(float, addend);
+	product = (double)left * (double)right;
+	FP_HOST_PASS(double, product);
+	sum = product + (double)addend;
+	FP_HOST_PASS(double, sum);
+	*flags = fp_host_flags();
+	FP_HOST_PASS(double, sum);
+	FP_HOST_PASS(double, product);
+	if ((*flags & FFLAG_NX) == 0U) {
+		return sum;
 	}
 	/* On which side of the sum the exact value is, by the host's mode */
 	if ((rounding == 0) || (rounding == 4)) {
 		fp_two_sum(product, (double)addend, &s, &t);
-		return fp_round_to_odd(exact, t > 0.0);
+		return fp_round_to_odd(sum, t > 0.0);
 	}
-	return fp_round_to_odd(exact, (rounding == 2) || ((rounding == 1) && (exact > 0.0)));
+	return fp_round_to_odd(sum, (rounding == 2) || ((rounding == 1) && (sum > 0.0)));
+}
+
+/* A double to float in the host's mode; adds the flags. */
+static float fp_host_to_float(double value, uint32 *flags)
+{
+	float result;
+
+	fp_host_clear_flags();
+	FP_HOST_PASS(double, value);
+	result = (float)value;
+	*flags |= fp_host_end_conversion(&result);
+	return result;
 }
 
 /*
@@ -261,7 +280,7 @@ static int fp_fused(
 	float left;
 	float right;
 	float addend;
-	volatile float result;
+	float result;
 	double exact;
 	uint32 bits;
 	uint32 flags;
@@ -294,24 +313,22 @@ static int fp_fused(
 			return fp_fast_finish(core, decoded, rounded, (s != (double)rounded) || (t != 0.0));
 		}
 	}
-	fp_host_clear_flags();
 	if (FP_HOST_FUSED) {
-		volatile float factor = left;	/* keeps the operation after the clearing */
+		uint32 ignored;
 
-		result = fmaf(factor, right, addend);
-		flags = fp_host_flags();
+		fp_host_begin(&left, &right);
+		FP_HOST_PASS(float, addend);
+		result = fmaf(left, right, addend);
+		flags = fp_host_end(&result, &left, &right);
 		bits = float_bits(result);
 		if ((rounding != 4) && ((flags & FFLAG_UF) == 0U)) {
 			return fp_finish(core, decoded, bits, flags);
 		}
-		fp_host_clear_flags();
-		exact = fp_fused_exact(left, right, addend, rounding);
+		exact = fp_fused_exact(left, right, addend, rounding, &ignored);
 	}
 	else {
-		exact = fp_fused_exact(left, right, addend, rounding);
-		result = (float)exact;
-		flags = fp_host_flags();
-		bits = float_bits(result);
+		exact = fp_fused_exact(left, right, addend, rounding, &flags);
+		bits = float_bits(fp_host_to_float(exact, &flags));
 	}
 	flags = fp_flags_after_rounding(flags, bits, exact);
 	return fp_finish(core, decoded, rounding == 4 ? rmm_adjust(exact, 0.0, bits) : bits, flags);
@@ -417,8 +434,9 @@ int op_exec_fdiv_s(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 
 int op_exec_fsqrt_s(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	volatile float value;
-	volatile float result;
+	float value;
+	float same;
+	float result;
 	uint32 bits;
 	uint32 flags;
 	int rounding;
@@ -437,9 +455,10 @@ int op_exec_fsqrt_s(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 		return fp_finish(core, decoded, CANONICAL_NAN, flags);
 	}
 	value = bits_float(bits);
-	fp_host_clear_flags();
+	same = value;
+	fp_host_begin(&value, &same);
 	result = sqrtf(value);
-	flags = fp_host_flags();
+	flags = fp_host_end(&result, &value, &same);
 	bits = float_bits(result);
 	return fp_finish(core, decoded, rounding == 4 ?
 		rmm_adjust(sqrt((double)value), 0.0, bits) : bits, flags);
