@@ -14,7 +14,8 @@ What it measures is how fast an emulator calculates on your computer. It says no
 
 ## Repeat it
 
-You need git, CMake 3.16, a C and C++ compiler, clang with RISC-V, lld, Python 3.10, and Rust for esp32sim.
+You need git, CMake 3.16, a C and C++ compiler, pkg-config, libyaml, clang with RISC-V, lld, Python 3.10, and Rust for
+esp32sim. For pkg-config and libyaml: `brew install pkgconf libyaml` or `apt install pkg-config libyaml-dev`.
 Start in an empty directory. Everything stays in it.
 
 **1. Athrill.** `versions.txt` has the commits that belong together.

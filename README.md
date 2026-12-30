@@ -421,6 +421,10 @@ workspace/
   athrill-target-riscv/
 ```
 
+You need CMake 3.16, a C and C++ compiler, and Python 3 for the tests.
+CMake finds libyaml through `pkg-config`: install both, with
+`brew install pkgconf libyaml` or `apt install pkg-config libyaml-dev`.
+
 Then build and test with:
 
 ```sh
@@ -433,6 +437,9 @@ ctest --test-dir build/riscv --output-on-failure
 Use `-DATHRILL_SOURCE_DIR=/path/to/athrill` for a non-sibling core checkout.
 `-DRISCV_DEVICE_TESTS=OFF` leaves out athrill-device's own tests.
 
+This builds the RV64 target. For the ESP32-C3 add `-DRISCV_XLEN=32 -DRISCV_ESP32C3=ON`;
+step 1 of [bench/esp32c3](bench/esp32c3/README.md) has all commands of the fastest build.
+
 On Windows the compiler is [Zig](https://ziglang.org), with Ninja, a checkout of libyaml
 and the toolchain file of athrill-device: [the CI](.github/workflows/ctest.yml) has the
 commands. Not on Windows: `ATHRILL_ENABLE_JIT` (not tried) and GDB.
@@ -444,6 +451,8 @@ A minimal run looks like:
 ```sh
 build/riscv/athrill3 -c1 -m memory.txt -t 1000 firmware.elf
 ```
+
+`-t` is a limit in clocks: the run ends there with exit status 1.
 
 For example, firmware linked at `0x80000000` needs a map containing a covering
 region such as `ROM, 0x80000000, 64` (size is in KiB). `test/erbium/` has the
