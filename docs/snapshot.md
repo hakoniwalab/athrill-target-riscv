@@ -16,8 +16,8 @@ athrill3 --save 400ms:ready $run
 athrill3 --restore ready $run
 ```
 
-The second run goes on in the middle of the start, even of a line, and prints `hello_world` after about 0.2 s. The whole start
-takes about 6 s (Apple silicon).
+The second run goes on in the middle of the start, even of a line, and prints `hello_world` after about 0.2 s, without the start from the
+mask ROM, which takes about 1.5 s (Apple silicon).
 CTest `snapshot-esp32c3-atomvm-skip-0` and `-1` restore at ten moments, from the mask ROM to AtomVM.
 
 ## Try the SRAM guest
