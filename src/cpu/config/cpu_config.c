@@ -1675,6 +1675,10 @@ AthrillAddrType cpu_get_current_core_pc(void)
 }
 void cpu_set_core_pc(CoreIdType id, AthrillAddrType pc)
 {
+#if CPU_CONFIG_ESP32C3
+	/* Athrill sets the initial PC here, after loading the ELF. */
+	virtual_cpu.target_state.start_pc = pc;
+#endif
 	virtual_cpu.cores[id].core.reg.pc = pc;
 }
 uint32 cpu_get_current_core_sp(void)

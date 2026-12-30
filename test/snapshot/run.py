@@ -37,7 +37,7 @@ def inspect(path, hits):
     manifest = json.loads((path / "snapshot.json").read_text())
     parts = manifest["machines"][0]["parts"]
     core = next(p for p in parts if p["kind"] == "cpu")
-    assert (core["type"], core["version"], core["size"]) == ("riscv-esp32c3", 1, 460)
+    assert (core["type"], core["version"], core["size"]) == ("riscv-esp32c3", 2, 466)
     cpu = (path / core["file"]).read_bytes()
     controller = next(p for p in parts if p["kind"] == "interrupt-controller")
     assert (controller["type"], controller["version"]) == ("espressif,esp32c3-intmtx", 1)
@@ -77,8 +77,11 @@ def compare(expected, restored):
 
 def reject_invalid(args, work, source, time):
     for offset, value, reason in [(PRIVILEGE, 2, "invalid privilege"), (PC, 1, "misaligned pc"),
-                                  (MSTATUS, 1 << 31, "invalid mstatus")]:
-        bad = work / f"invalid-{offset}"
+                                  (MSTATUS, 1 << 31, "invalid mstatus"),
+                                  (460, 0x00000101, "conflicting reset requests"),
+                                  (462, 0x40380001, "invalid start address"),
+                                  (462, 0x60008000, "invalid start address")]:
+        bad = work / f"invalid-{offset}-{value}"
         shutil.copytree(source, bad)
         manifest = json.loads((bad / "snapshot.json").read_text())
         part = next(p for p in manifest["machines"][0]["parts"] if p["kind"] == "cpu")

@@ -89,6 +89,20 @@ alignment. The chip requires aligned word accesses there.
 The board is `boards/esp32c3` of athrill-device. Its README says what is modelled
 and what only keeps its registers.
 
+### Resets
+
+Software and watchdog resets restart the hart at the ELF entry. With the mask
+ROM this is the chip's reset vector. A program without the ROM starts again
+at its own entry with its RAM as it is. Flash, SRAM and RTC RAM retain their
+contents. A CPU reset leaves the devices and interrupt matrix running. Core
+and system resets also reset the matrix and board devices. RTC_CNTL records
+the cause, keeps STORE0 through CPU and core resets and clears it on a system
+reset. The RTC timer continues throughout.
+
+The request ends the instruction batch. The reset takes effect after the
+device tick, before the next instruction. The simulation clock continues
+and the `FINAL` instruction count starts again at each reset.
+
 ### Running an ESP-IDF or AtomVM image
 
 The start is that of the chip: the mask ROM loads the bootloader from the flash,
@@ -140,11 +154,14 @@ A run can be saved and gone on from later: [docs/snapshot.md](docs/snapshot.md).
 test/esp32c3/build.sh <build>/firmware/esp32c3-uart-test.elf uart_test.c
 test/esp32c3/build.sh <build>/firmware/esp32c3-interrupt-test.elf interrupt_test.c
 test/esp32c3/build.sh <build>/firmware/esp32c3-batch-test.elf batch_test.c
+test/esp32c3/build.sh <build>/firmware/esp32c3-reset-test.elf reset_test.c
 ```
 
 The tests `firmware-esp32c3-uart`, `firmware-esp32c3-interrupt` and `esp32c3-batch` take
 them from there, else from `test/prebuilt`. The batch test compares the console, final CPU
 state and end clock with one instruction per batch and counts device ticks.
+`esp32c3-reset` checks nine resets with clock skipping on and off and batch
+limits of 1, 7 and 1024 instructions.
 
 ## Faster: a block JIT
 

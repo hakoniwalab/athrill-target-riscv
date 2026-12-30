@@ -70,7 +70,13 @@ static const AthrillDeviceTargetOps target_ops = {
 	/* ABI 1.10 REQUIRED operations: target_host.c */
 	riscv_host_console_write, riscv_host_end_batch,
 #ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
-	NULL, console_read, NULL, NULL, restoring, changes_directory
+	.console_read = console_read,
+	.restoring = restoring,
+	.changes_directory = changes_directory,
+#endif
+#if CPU_CONFIG_ESP32C3
+	.request_system_reset = riscv_request_system_reset,
+	.request_cpu_reset = riscv_request_cpu_reset,
 #endif
 };
 

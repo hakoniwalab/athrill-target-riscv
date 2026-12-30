@@ -57,6 +57,12 @@ registers and FCSR. The C3 interrupt matrix has its own part. Loading it
 recomputes the pending interrupt without waking the hart. Athrill saves the
 clock, memory, console and board models.
 
+The ESP32-C3 CPU part is version 2. It adds the initial PC and the pending
+CPU and system reset flags. A pending request takes effect after the next
+device tick. Restore rejects conflicting requests and a misaligned or
+invalid start address. `snapshot-esp32c3-reset` compares the next save after
+each of 40 restores, including both pending software resets.
+
 x0 is always zero. Decode pages, memory windows, PMP caches and instruction
 scratch are rebuilt or cleared. Saving clears the memory window and lookup
 hints so both runs start their next access the same way.

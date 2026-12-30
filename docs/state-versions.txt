@@ -1,7 +1,7 @@
 # Part/type, version, values in call order.
 cpu/riscv-rv64 1 CpuRegisterType.x CpuRegisterType.pc CpuRegisterType.f CpuRegisterType.fcsr CpuRegisterType.privilege # only rv64
 cpu/riscv-rv32 1 CpuRegisterType.x CpuRegisterType.pc CpuRegisterType.privilege # only rv32
-cpu/riscv-esp32c3 1 CpuRegisterType.x CpuRegisterType.pc CpuRegisterType.privilege # only esp32c3
+cpu/riscv-esp32c3 2 CpuRegisterType.x CpuRegisterType.pc CpuRegisterType.privilege # only esp32c3
 	RiscvCsrType.mstatus RiscvCsrType.misa RiscvCsrType.mhartid RiscvCsrType.mtvec RiscvCsrType.mepc RiscvCsrType.mcause
 	RiscvCsrType.mtval RiscvCsrType.mie RiscvCsrType.mip RiscvCsrType.mscratch RiscvCsrType.medeleg RiscvCsrType.mideleg
 	RiscvCsrType.mcounteren RiscvCsrType.menvcfg
@@ -15,6 +15,7 @@ cpu/riscv-esp32c3 1 CpuRegisterType.x CpuRegisterType.pc CpuRegisterType.privile
 	TargetCoreType.is_halt TargetCoreType.internal_cycle TargetCoreType.internal_instret
 	TargetCoreType.warned_trigger TargetCoreType.warned_counter # only esp32c3
 	RiscvDeviceState.accessed RiscvDeviceState.serial_data
+	RiscvDeviceState.system_reset_requested RiscvDeviceState.cpu_reset_requested TargetCpuStateType.start_pc # only esp32c3
 interrupt-controller/espressif,esp32c3-intmtx 1 AthrillEsp32c3Intmtx.src AthrillEsp32c3Intmtx.map AthrillEsp32c3Intmtx.ena # only esp32c3
 	AthrillEsp32c3Intmtx.edge AthrillEsp32c3Intmtx.clear AthrillEsp32c3Intmtx.seen AthrillEsp32c3Intmtx.pri # only esp32c3
 	AthrillEsp32c3Intmtx.thresh AthrillEsp32c3Intmtx.gate AthrillEsp32c3Intmtx.date # only esp32c3
