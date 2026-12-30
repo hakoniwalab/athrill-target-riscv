@@ -10,6 +10,16 @@
  * SPDX-License-Identifier: MIT
  */
 #include "device_tree.h"
+#include "device.h"
+#include "athrill_machine_thread.h"
+#ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
+#include "target_console_input.h"
+#include "machine/machine_state.h"
+#include "riscv_decode.h"
+#if CPU_CONFIG_ESP32C3
+#include "esp32c3_memory.h"
+#endif
+#endif
 
 #include "athrill_device_if.h"
 #include "cpuemu_ops.h"
@@ -21,19 +31,25 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_PLUGINS 32U
-#define MAX_HOST_VALUES 32U
-#define MAX_PLUGIN_MAPPING 1024U
+#ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
+static std_bool console_read(void *context, uint32 channel, uint64 since, uint8 *data)
+{
+	(void)context;
+	return channel == 0U && cpuemu_console_input_read(since, data);
+}
 
-typedef struct {
-	uint32 unused;
-} RiscvDeviceTreeTarget;
+static std_bool restoring(void *context)
+{
+	(void)context;
+	return athrill_machine_restoring();
+}
 
-static RiscvDeviceTreeTarget target_context;
-static AthrillDeviceRuntime *device_tree_runtime;
-static std_bool destroy_registered;
-
-static char plugin_mappings[MAX_PLUGINS][MAX_PLUGIN_MAPPING];
+static const char *changes_directory(void *context)
+{
+	(void)context;
+	return athrill_machine_changes_directory();
+}
+#endif
 
 static const AthrillDeviceTargetOps target_ops = {
 	ATHRILL_DEVICE_ABI_MAJOR, ATHRILL_DEVICE_ABI_MINOR, sizeof(AthrillDeviceTargetOps),
@@ -52,11 +68,14 @@ static const AthrillDeviceTargetOps target_ops = {
 	NULL /* uart_send_from_node */, NULL /* gps_sample */, NULL /* actuator_output */,
 	NULL,	/* gpio_outputs */
 	/* ABI 1.10 REQUIRED operations: target_host.c */
-	riscv_host_console_write, riscv_host_end_batch
+	riscv_host_console_write, riscv_host_end_batch,
+#ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
+	NULL, console_read, NULL, NULL, restoring, changes_directory
+#endif
 };
 
 /* Host-only values the Erbium models read (logged with the DTB's hash). */
-static uint32 collect_host_values(AthrillDeviceHostValue values[MAX_HOST_VALUES])
+static uint32 collect_host_values(RiscvDeviceState *device, AthrillDeviceHostValue values[MAX_HOST_VALUES])
 {
 	static const char *const keys[] = {
 		"DEVICE_CONFIG_ERBIUM_UART_RX_FILE", "DEVICE_CONFIG_ERBIUM_UART_TCP_PORT"
@@ -65,7 +84,7 @@ static uint32 collect_host_values(AthrillDeviceHostValue values[MAX_HOST_VALUES]
 	const char *value;
 	for (i = 0U; i < sizeof(keys) / sizeof(keys[0]) && count < MAX_HOST_VALUES; i++) {
 		value = NULL;
-		if (riscv_host_value(NULL, keys[i], &value) == 0) {
+		if (riscv_host_value(device, keys[i], &value) == 0) {
 			values[count].key = keys[i];
 			values[count].value = value;
 			count++;
@@ -74,7 +93,7 @@ static uint32 collect_host_values(AthrillDeviceHostValue values[MAX_HOST_VALUES]
 	return count;
 }
 
-static int collect_plugins(AthrillDevicePluginPath plugins[MAX_PLUGINS])
+static int collect_plugins(RiscvDeviceState *device, AthrillDevicePluginPath plugins[MAX_PLUGINS])
 {
 	uint32 i;
 	char key[64];
@@ -87,11 +106,11 @@ static int collect_plugins(AthrillDevicePluginPath plugins[MAX_PLUGINS])
 		if (riscv_host_config_string(key, &mapping) != STD_E_OK) {
 			break;
 		}
-		if (strlen(mapping) >= sizeof(plugin_mappings[i])) {
+		if (strlen(mapping) >= sizeof(device->plugin_mappings[i])) {
 			return -1;
 		}
-		strcpy(plugin_mappings[i], mapping);
-		mapping = plugin_mappings[i];
+		strcpy(device->plugin_mappings[i], mapping);
+		mapping = device->plugin_mappings[i];
 		equals = strchr(mapping, '=');
 		if (equals == NULL || equals == mapping || equals[1] == 0) {
 			return -1;
@@ -120,13 +139,14 @@ std_bool riscv_device_tree_build(void)
 		"sifive,plic-1.0.0"
 #endif
 	};
+	RiscvDeviceState *device = &virtual_cpu.target_state.device;
 	AthrillDeviceBuildOptions options;
 	AthrillDevicePluginPath plugins[MAX_PLUGINS];
 	AthrillDeviceHostValue host_values[MAX_HOST_VALUES];
 	char *path = NULL;
 	int plugin_count;
 	riscv_device_tree_destroy();
-	riscv_host_reset_values();
+	device->numeric_host_value_count = 0U;
 	if (riscv_host_config_string("DEVICE_CONFIG_DEVICE_TREE", &path) != STD_E_OK) {
 		return FALSE;
 	}
@@ -144,14 +164,16 @@ std_bool riscv_device_tree_build(void)
 				printf("ERROR: memory.txt DEV at 0x%llx cannot be used with DEVICE_CONFIG_DEVICE_TREE; "
 				       "map the device as a Devicetree node (Hakoniwa sensor device: hakoniwa,sensor-registers)\n",
 				       (unsigned long long)mpu_address_map.dynamic_map[i].start);
-				exit(1);
+				riscv_device_fail(device);
+				return FALSE;
 			}
 		}
 	}
-	plugin_count = collect_plugins(plugins);
+	plugin_count = collect_plugins(device, plugins);
 	if (plugin_count < 0) {
 		printf("DEVICE_TREE_ERROR code=plugin-config node=/ property=DEVICE_CONFIG_DEVICE_PLUGIN reason=expected-compatible=path\n");
-		exit(1);
+		riscv_device_fail(device);
+		return FALSE;
 	}
 	memset(&options, 0, sizeof(options));
 	options.dtb_path = path;
@@ -161,31 +183,39 @@ std_bool riscv_device_tree_build(void)
 	options.target_compatible_count = sizeof(target_compatibles) / sizeof(target_compatibles[0]);
 	options.maximum_dtb_size = 16U * 1024U * 1024U;
 	options.host_values = host_values;
-	options.host_value_count = collect_host_values(host_values);
-	memset(&target_context, 0, sizeof(target_context));
-	if (athrill_device_build(&options, &target_ops, &target_context, &device_tree_runtime) != 0) {
+	options.host_value_count = collect_host_values(device, host_values);
+	if (athrill_device_build(&options, &target_ops, device, &device->runtime) != 0) {
 		printf("ERROR: DEVICE_CONFIG_DEVICE_TREE build failed\n");
-		exit(1);
+		riscv_device_fail(device);
+		return FALSE;
 	}
-	if (!destroy_registered) {
+#ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
+	if (!athrill_machine_is_process(device->machine)) {
+		return TRUE;
+	}
+#endif
+	if (!device->destroy_registered) {
 		if (atexit(riscv_device_tree_destroy) != 0) {
 			printf("ERROR: can not register device tree cleanup\n");
-			exit(1);
+			riscv_device_fail(device);
+			return FALSE;
 		}
-		destroy_registered = TRUE;
+		device->destroy_registered = TRUE;
 	}
 	return TRUE;
 }
 
 void riscv_device_tree_tick(DeviceClockType *clock)
 {
+	RiscvDeviceState *device = clock->target_device;
 	AthrillDeviceTickResult result;
-	if (device_tree_runtime == NULL) {
+	if (device->runtime == NULL) {
 		return;
 	}
-	if (athrill_device_tick(device_tree_runtime, clock->clock, &result) != 0) {
+	if (athrill_device_tick(device->runtime, clock->clock, &result) != 0) {
 		printf("ERROR: device tree tick failed\n");
-		exit(1);
+		riscv_device_fail(device);
+		return;
 	}
 	if (result.next_event_interval < clock->min_intr_interval) {
 		clock->min_intr_interval = result.next_event_interval;
@@ -197,14 +227,55 @@ void riscv_device_tree_tick(DeviceClockType *clock)
 
 void riscv_device_tree_destroy(void)
 {
-	if (device_tree_runtime != NULL) {
-		athrill_device_destroy(device_tree_runtime);
-		device_tree_runtime = NULL;
+	RiscvDeviceState *device = &virtual_cpu.target_state.device;
+
+	if (device->runtime != NULL) {
+		athrill_device_destroy(device->runtime);
+		device->runtime = NULL;
 	}
 }
 
 std_bool riscv_device_tree_console_input(uint8 data)
 {
-	return (device_tree_runtime != NULL &&
-		athrill_device_console_input(device_tree_runtime, 0U, data) == 0) ? TRUE : FALSE;
+	RiscvDeviceState *device = &virtual_cpu.target_state.device;
+
+	return (device->runtime != NULL &&
+		athrill_device_console_input(device->runtime, 0U, data) == 0) ? TRUE : FALSE;
 }
+
+#ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
+int target_machine_validate_config(void *machine, void *process_state_plugin)
+{
+	/* The core checks plugin support before it calls the target. */
+	(void)machine;
+	(void)process_state_plugin;
+	return 0;
+}
+
+void target_machine_finish(void)
+{
+	RiscvDeviceState *device = &virtual_cpu.target_state.device;
+
+	riscv_print_final_state(athrill_machine_diagnostics(device->machine));
+	athrill_device_finish(device->runtime);
+}
+
+void target_machine_destroy(void)
+{
+	riscv_device_tree_destroy();
+	riscv_decode_cache_clear(&virtual_cpu.cores[0].core);
+#if CPU_CONFIG_ESP32C3
+	esp32c3_release_memory();
+#endif
+}
+
+std_bool target_console_input_supported(void)
+{
+	return virtual_cpu.target_state.device.runtime != NULL;
+}
+
+void target_console_input_arrived(void)
+{
+	(void)athrill_device_console_arrived(virtual_cpu.target_state.device.runtime, 0U);
+}
+#endif

@@ -7,15 +7,19 @@
 #include "cpu.h"
 #include "target_host.h"
 
-AthrillEsp32c3Intmtx esp32c3_intc;
+uint32 esp32c3_intc_pending(const AthrillEsp32c3Intmtx *controller)
+{
+	uint32 chosen = athrill_esp32c3_intmtx_chosen(controller);
 
-static void offer(void)
+	return (chosen != 0U) ? 1U << chosen : 0U;
+}
+
+static void offer(AthrillEsp32c3Intmtx *controller)
 {
 	TargetCoreType *core = &virtual_cpu.cores[0].core;
-	uint32 chosen = athrill_esp32c3_intmtx_chosen(&esp32c3_intc);
 
-	core->reg.csr.mip = (chosen != 0U) ? 1U << chosen : 0U;
-	if (chosen != 0U) {
+	core->reg.csr.mip = esp32c3_intc_pending(controller);
+	if (core->reg.csr.mip != 0U) {
 		core->is_halt = FALSE;
 	}
 }
@@ -47,7 +51,7 @@ static sint32 write_register(void *instance, uint64 address, uint32 size, uint64
 	uint32 window = window_of(address, &offset);
 	sint32 result = athrill_esp32c3_intmtx_write(instance, window, offset, size, (uint32)value);
 
-	offer();
+	offer(instance);
 	return result;
 }
 
@@ -57,31 +61,39 @@ static const AthrillDeviceMmioOps ops = {
 
 std_bool esp32c3_intc_init(void)
 {
-	static std_bool mapped;
+	RiscvDeviceState *device = &virtual_cpu.target_state.device;
 	AthrillDeviceMmioToken token;
 
-	if (mapped) {
+	if (device->intc_mapped) {
 		return TRUE;
 	}
-	mapped = (riscv_host_mmio_register(NULL, ESP32C3_INTC_MATRIX, ESP32C3_INTC_MATRIX_SIZE, &ops, &esp32c3_intc, &token) == 0 &&
-	        riscv_host_mmio_register(NULL, ESP32C3_INTC_FROM_CPU, ESP32C3_INTC_FROM_CPU_SIZE, &ops, &esp32c3_intc, &token) == 0) ?
-		TRUE : FALSE;
-	return mapped;
+	if (riscv_host_mmio_register(device, ESP32C3_INTC_MATRIX, ESP32C3_INTC_MATRIX_SIZE,
+		&ops, &device->esp32c3_intc, &token) != 0 ||
+		riscv_host_mmio_register(device, ESP32C3_INTC_FROM_CPU, ESP32C3_INTC_FROM_CPU_SIZE,
+		&ops, &device->esp32c3_intc, &token) != 0) {
+		return FALSE;
+	}
+	device->intc_mapped = TRUE;
+	return TRUE;
 }
 
 void esp32c3_intc_reset(void)
 {
-	athrill_esp32c3_intmtx_reset(&esp32c3_intc);
-	offer();
+	AthrillEsp32c3Intmtx *controller = &virtual_cpu.target_state.device.esp32c3_intc;
+
+	athrill_esp32c3_intmtx_reset(controller);
+	offer(controller);
 }
 
 void esp32c3_intc_set_source(uint32 source, std_bool level)
 {
-	athrill_esp32c3_intmtx_set_source(&esp32c3_intc, source, level != FALSE);
-	offer();
+	AthrillEsp32c3Intmtx *controller = &virtual_cpu.target_state.device.esp32c3_intc;
+
+	athrill_esp32c3_intmtx_set_source(controller, source, level != FALSE);
+	offer(controller);
 }
 
 std_bool esp32c3_intc_source_asserted(uint32 source)
 {
-	return ((esp32c3_intc.src >> source) & 1U) != 0U ? TRUE : FALSE;
+	return ((virtual_cpu.target_state.device.esp32c3_intc.src >> source) & 1U) != 0U ? TRUE : FALSE;
 }

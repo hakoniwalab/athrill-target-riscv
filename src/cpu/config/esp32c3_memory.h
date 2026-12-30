@@ -18,6 +18,7 @@ std_bool esp32c3_share_memory(uint32 data_address, uint32 code_address, uint32 s
  * can only read. FALSE without a change when the range is not in one of them.
  */
 std_bool esp32c3_device_write(uint32 address, const void *data, uint32 size);
-void esp32c3_memory_init(void);
+std_bool esp32c3_memory_init(void);
+void esp32c3_release_memory(void);
 
 #endif

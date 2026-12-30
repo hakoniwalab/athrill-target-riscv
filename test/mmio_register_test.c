@@ -7,7 +7,8 @@
 #include "mmio_register.h"
 #include <stdio.h>
 
-std_bool riscv_device_accessed;
+ATHRILL_CPU_DEFINITION
+
 static unsigned failures;
 static unsigned reads[2];
 static unsigned writes[2];

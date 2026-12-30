@@ -9,9 +9,17 @@
 #include "cpu.h"
 #include "cpuemu_ops.h"
 #include "intc.h"
-#include "device_access.h"
+#include "device.h"
+#ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
+#include "athrill_machine_thread.h"
+#endif
 #include "std_device_ops.h"
 #include "device_tree.h"
+#ifdef ATHRILL_TARGET_HAS_STATE
+#include "machine/machine_state.h"
+#include "riscv_state.h"
+#include "athrill_device_if.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,23 +31,104 @@
 #include "athrill_device.h"
 #endif
 
-extern uint32 riscv_trace_enabled;
+#ifdef ATHRILL_TARGET_HAS_STATE
+void target_cpu_state(const AthrillStateParts *parts)
+{
+	CpuType *cpu = &virtual_cpu;
+	TargetCoreType *core = &cpu->cores[0].core;
+	TargetCpuStateType *state = &cpu->target_state;
+	RiscvDeviceState *device = &state->device;
 
-std_bool riscv_device_accessed = FALSE;
-#ifdef EXDEV_ENABLE
-static std_bool exdev_initialized = FALSE;
+	if (parts->mode == ATHRILL_STATE_LOADED) {
+		cpu->current_core = &cpu->cores[0];
+		riscv_core_loaded(core);
+#if CPU_CONFIG_ESP32C3
+		/* Restore the offer without waking a sleeping hart. */
+		core->reg.csr.mip = esp32c3_intc_pending(&device->esp32c3_intc);
 #endif
+		return;
+	}
+#if CPU_CONFIG_ESP32C3
+	const AthrillStateIo *io = parts->begin(parts->context, "cpu", "", "riscv-esp32c3", 1U);
+#elif CPU_CONFIG_XLEN == 32
+	const AthrillStateIo *io = parts->begin(parts->context, "cpu", "", "riscv-rv32", 1U);
+#else
+	const AthrillStateIo *io = parts->begin(parts->context, "cpu", "", "riscv-rv64", 1U);
+#endif
+	if (io != NULL) {
+		if (io->mode == ATHRILL_STATE_ASK) {
+			if (state->trace_enabled) {
+				io->refuse(io->context, "DEBUG_FUNC_RISCV_TRACE is active");
+			}
+			if (device->failed) {
+				io->refuse(io->context, "a device has failed");
+			}
+#if !CPU_CONFIG_ESP32C3
+			io->refuse(io->context, "PLIC has no snapshot support");
+#endif
+		}
+		riscv_core_state(core, io);
+		ATHRILL_STATE_BOOL(io, device, accessed);
+		ATHRILL_STATE_BYTES(io, device, serial_data);
+		if (io->mode == ATHRILL_STATE_SAVE) {
+			mpu_address_map.read_hint = 0U;
+			mpu_address_map.write_hint = 0U;
+		}
+		parts->end(parts->context);
+	}
+#if CPU_CONFIG_ESP32C3
+	io = parts->begin(parts->context, "interrupt-controller", "", "espressif,esp32c3-intmtx", 1U);
+	if (io != NULL) {
+		athrill_esp32c3_intmtx_fields(&device->esp32c3_intc, io);
+		parts->end(parts->context);
+	}
+#endif
+}
+
+void target_device_state(const AthrillStateParts *parts)
+{
+	RiscvDeviceState *device = &virtual_cpu.target_state.device;
+
+	if (device->runtime != NULL) {
+		athrill_device_state(device->runtime, parts);
+	}
+}
+#endif
+
+void riscv_device_fail(RiscvDeviceState *device)
+{
+#ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
+	if (!athrill_machine_is_process(device->machine)) {
+		device->failed = TRUE;
+		return;
+	}
+#else
+	(void)device;
+#endif
+	exit(1);
+}
 
 void device_init(CpuType *cpu, DeviceClockType *clock)
 {
+	RiscvDeviceState *device = &cpu->target_state.device;
 	char *rx_file = NULL;
 
-#if CPU_CONFIG_ESP32C3
-	esp32c3_memory_init();
+	clock->target_device = device;
+	device->failed = FALSE;
+#ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
+	device->machine = athrill_current_thread_machine();
+	(void)snprintf(device->machine_index, sizeof(device->machine_index), "%u",
+		athrill_machine_index(device->machine));
 #endif
-	(void)cpu;
+
+#if CPU_CONFIG_ESP32C3
+	if (!esp32c3_memory_init()) {
+		riscv_device_fail(device);
+		return;
+	}
+#endif
 	(void)cpuemu_get_devcfg_value("DEBUG_FUNC_RISCV_TRACE",
-	                              &riscv_trace_enabled);
+	                              &cpu->target_state.trace_enabled);
 	clock->clock = 0U;
 	clock->intclock = 0U;
 	clock->min_intr_interval = DEVICE_CLOCK_MAX_INTERVAL;
@@ -50,10 +139,14 @@ void device_init(CpuType *cpu, DeviceClockType *clock)
 	esp32c3_intc_reset();
 #endif
 	(void)riscv_device_tree_build();
+	if (device->failed) {
+		return;
+	}
 #if CPU_CONFIG_ESP32C3
 	if (!esp32c3_intc_init()) {
 		printf("ERROR: no room for the registers of the interrupt controller\n");
-		exit(1);
+		riscv_device_fail(device);
+		return;
 	}
 #endif
 	/* The UART model reads its input file as a host value (without an
@@ -68,18 +161,28 @@ void device_reset(CpuType *cpu, DeviceClockType *clock)
 
 void device_supply_clock(DeviceClockType *clock)
 {
+	RiscvDeviceState *device = clock->target_device;
+
 	clock->can_skip_clock = TRUE;
 	clock->min_intr_interval = DEVICE_CLOCK_MAX_INTERVAL;
 	riscv_device_tree_tick(clock);
+	if (device->failed) {
+		return;
+	}
 #ifdef EXDEV_ENABLE
+#ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
+	if (!athrill_machine_is_process(device->machine)) {
+		return;
+	}
+#endif
 	/*
 	 * External devices (memory.txt DEV) are registered when the program is
 	 * loaded, after device_init(): they are initialised at the first tick,
 	 * once (a reset keeps them). They may shorten min_intr_interval too.
 	 */
-	if (!exdev_initialized) {
+	if (!device->exdev_initialized) {
 		device_init_athrill_exdev();
-		exdev_initialized = TRUE;
+		device->exdev_initialized = TRUE;
 	}
 	device_supply_clock_exdev(clock);
 #endif

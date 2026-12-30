@@ -1,0 +1,20 @@
+# Part/type, version, values in call order.
+cpu/riscv-rv64 1 CpuRegisterType.x CpuRegisterType.pc CpuRegisterType.f CpuRegisterType.fcsr CpuRegisterType.privilege # only rv64
+cpu/riscv-rv32 1 CpuRegisterType.x CpuRegisterType.pc CpuRegisterType.privilege # only rv32
+cpu/riscv-esp32c3 1 CpuRegisterType.x CpuRegisterType.pc CpuRegisterType.privilege # only esp32c3
+	RiscvCsrType.mstatus RiscvCsrType.misa RiscvCsrType.mhartid RiscvCsrType.mtvec RiscvCsrType.mepc RiscvCsrType.mcause
+	RiscvCsrType.mtval RiscvCsrType.mie RiscvCsrType.mip RiscvCsrType.mscratch RiscvCsrType.medeleg RiscvCsrType.mideleg
+	RiscvCsrType.mcounteren RiscvCsrType.menvcfg
+	RiscvCsrType.mcountinhibit # only rv32 esp32c3
+	RiscvCsrType.mcycle RiscvCsrType.minstret RiscvCsrType.sstatus RiscvCsrType.sie RiscvCsrType.stvec RiscvCsrType.scounteren
+	RiscvCsrType.sscratch RiscvCsrType.sepc RiscvCsrType.scause RiscvCsrType.stval RiscvCsrType.sip RiscvCsrType.satp
+	RiscvCsrType.pmpcfg RiscvCsrType.pmpaddr
+	RiscvCsrType.tselect RiscvCsrType.tdata1 RiscvCsrType.tdata2 RiscvCsrType.tcontrol # only esp32c3
+	RiscvCsrType.mpcer RiscvCsrType.mpcmr RiscvCsrType.mpccr RiscvCsrType.utvec RiscvCsrType.uepc RiscvCsrType.ucause # only esp32c3
+	RiscvCsrType.cpu_gpio_oen RiscvCsrType.cpu_gpio_out # only esp32c3
+	TargetCoreType.is_halt TargetCoreType.internal_cycle TargetCoreType.internal_instret
+	TargetCoreType.warned_trigger TargetCoreType.warned_counter # only esp32c3
+	RiscvDeviceState.accessed RiscvDeviceState.serial_data
+interrupt-controller/espressif,esp32c3-intmtx 1 AthrillEsp32c3Intmtx.src AthrillEsp32c3Intmtx.map AthrillEsp32c3Intmtx.ena # only esp32c3
+	AthrillEsp32c3Intmtx.edge AthrillEsp32c3Intmtx.clear AthrillEsp32c3Intmtx.seen AthrillEsp32c3Intmtx.pri # only esp32c3
+	AthrillEsp32c3Intmtx.thresh AthrillEsp32c3Intmtx.gate AthrillEsp32c3Intmtx.date # only esp32c3

@@ -15,9 +15,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-CpuType virtual_cpu;
-uint32 riscv_trace_enabled;
-static uint64 riscv_trace_sequence;
+#ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
+#include "athrill_machine_thread.h"
+#endif
+
+ATHRILL_CPU_DEFINITION
 
 void riscv_trace_store(
     TargetCoreType *core,
@@ -35,6 +37,10 @@ void riscv_trace_store(
 static void reset_core(TargetCoreType *core)
 {
 	CoreIdType id = core->core_id;
+#if CPU_CONFIG_ESP32C3
+	std_bool warned_trigger = core->warned_trigger;
+	std_bool warned_counter = core->warned_counter;
+#endif
 	riscv_decode_cache_clear(core);
 	memset(core, 0, sizeof(*core));
 	core->core_id = id;
@@ -42,6 +48,8 @@ static void reset_core(TargetCoreType *core)
 #if CPU_CONFIG_XLEN == 32
 	core->reg.csr.misa = RISCV_MISA32;
 #if CPU_CONFIG_ESP32C3
+	core->warned_trigger = warned_trigger;
+	core->warned_counter = warned_counter;
 	riscv_esp32c3_reset(core);
 #endif
 #else
@@ -59,11 +67,11 @@ static void reset_core(TargetCoreType *core)
  * instructions-retired counter (minstret, which the guest may also write)
  * and the registers that tell where the hart stopped.
  */
-static void print_final_state(void)
+void riscv_print_final_state(FILE *stream)
 {
 	const TargetCoreType *core = &virtual_cpu.cores[0].core;
 
-	fprintf(stderr, "FINAL minstret=%llu pc=0x%016llx ra=0x%016llx sp=0x%016llx priv=%u halt=%d"
+	fprintf(stream, "FINAL minstret=%llu pc=0x%016llx ra=0x%016llx sp=0x%016llx priv=%u halt=%d"
 		" mstatus=0x%016llx mcause=0x%016llx\n",
 		(uint64)core->internal_instret, (uint64)core->reg.pc,
 		(uint64)core->reg.x[1], (uint64)core->reg.x[CPU_REG_SP],
@@ -71,13 +79,24 @@ static void print_final_state(void)
 		(uint64)core->reg.csr.mstatus, (uint64)core->reg.csr.mcause);
 }
 
+static void print_final_state(void)
+{
+	riscv_print_final_state(stderr);
+}
+
 void cpu_init(void)
 {
-	static std_bool final_registered = FALSE;
+	TargetCpuStateType *state = &virtual_cpu.target_state;
 	CoreIdType i;
-	if (!final_registered) {
-		(void)atexit(print_final_state);
-		final_registered = TRUE;
+
+#ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
+	if (athrill_machine_is_process(athrill_current_thread_machine()))
+#endif
+	{
+		if (!state->final_registered) {
+			(void)atexit(print_final_state);
+			state->final_registered = TRUE;
+		}
 	}
 	riscv_idle_spin_halt_init();
 	riscv_decode_init();
@@ -180,7 +199,12 @@ static void decode_cache_remember_permission(const TargetCoreType *core, RiscvDe
 
 Std_ReturnType cpu_supply_clock(CoreIdType id)
 {
-	TargetCoreType *core = &virtual_cpu.cores[id].core;
+	return cpu_supply_clock_for(&virtual_cpu, id);
+}
+
+Std_ReturnType cpu_supply_clock_for(CpuType *cpu, CoreIdType id)
+{
+	TargetCoreType *core = &cpu->cores[id].core;
 	RiscvDecodedInsn *decoded;
 	uint32 insn = 0U;	/* stays 0 in the trace when no instruction is fetched */
 	uint32 raw;
@@ -201,7 +225,7 @@ Std_ReturnType cpu_supply_clock(CoreIdType id)
 #endif
 
 	/* The register snapshot is only needed to print the trace deltas. */
-	if (riscv_trace_enabled) {
+	if (cpu->target_state.trace_enabled) {
 		trace_registers = core->reg;
 	}
 	core->reg.x[0] = 0;
@@ -212,7 +236,8 @@ Std_ReturnType cpu_supply_clock(CoreIdType id)
 		core->is_halt = FALSE;
 		goto clock_done;
 	}
-	if (athrill_idle_spin_halt_before_execute(id)) {
+	if (cpu->halt.idle_pc != 0U && core->reg.pc == cpu->halt.idle_pc &&
+		athrill_idle_spin_halt_before_execute(id)) {
 		goto clock_done;
 	}
 	decoded = riscv_decode_lookup(core, core->reg.pc);
@@ -253,14 +278,14 @@ Std_ReturnType cpu_supply_clock(CoreIdType id)
 			riscv_raise_exception(core, 2, insn);
 		}
 	}
-	if (!core->is_halt && (core->reg.pc == trace_pc)) {
+	if (!core->is_halt && (core->reg.pc == trace_pc) && cpu->halt.spin_halt) {
 		athrill_idle_spin_halt_after_execute(id, trace_pc);
 	}
 clock_done:
-	if (riscv_trace_enabled && !core->is_halt) {
+	if (cpu->target_state.trace_enabled && !core->is_halt) {
 		/* clk is the virtual clock, so interrupt and task-switch times can be compared. */
 		printf("I hart=%u seq=%" PRIu64 " clk=%" PRIu64 " prv=%u pc=%016" PRIx64 " insn=%08x\n",
-		       (unsigned)id, riscv_trace_sequence++, cpuemu_get_clock(),
+		       (unsigned)id, cpu->target_state.trace_sequence++, cpuemu_get_clock(),
 		       (unsigned)core->reg.privilege, (uint64)trace_pc, insn);
 		for (trace_index = 1U; trace_index < 32U; trace_index++) {
 			if (core->reg.x[trace_index] != trace_registers.x[trace_index]) printf("X hart=%u reg=%u value=%016"
@@ -310,7 +335,7 @@ clock_done:
 	if (retired == RISCV_EXEC_RETIRED) core->internal_instret++;
 #endif
 	core->reg.x[0] = 0;
-	virtual_cpu.cores[id].elaps++;
+	cpu->cores[id].elaps++;
 	return STD_E_OK;
 }
 
@@ -331,13 +356,13 @@ static inline std_bool code_unchanged(const RiscvDecodedInsn *decoded)
  * A batch continues unless the CPU halted or the last instruction touched
  * a device register (which may have moved a device event).
  */
-static std_bool batch_can_continue(const TargetCoreType *core)
+static std_bool batch_can_continue(CpuType *cpu, const TargetCoreType *core)
 {
 	if (core->is_halt) {
 		return FALSE;
 	}
-	if (riscv_device_accessed) {
-		riscv_device_accessed = FALSE;
+	if (cpu->target_state.device.accessed) {
+		cpu->target_state.device.accessed = FALSE;
 		return FALSE;
 	}
 	return TRUE;
@@ -349,7 +374,7 @@ static std_bool batch_can_continue(const TargetCoreType *core)
  * unchanged, and no trace. Returns FALSE (nothing done) otherwise, and the
  * caller runs cpu_supply_clock().
  */
-static inline std_bool execute_cached(TargetCoreType *core, CoreIdType id)
+static inline std_bool execute_cached(CpuType *cpu, TargetCoreType *core, CoreIdType id)
 {
 	RiscvDecodedInsn *decoded;
 	uint64 pc = core->reg.pc;
@@ -367,7 +392,7 @@ static inline std_bool execute_cached(TargetCoreType *core, CoreIdType id)
 	}
 	core->access_fault = FALSE;
 	retired = decoded->execute(core, decoded);
-	if (core->reg.pc == pc) {
+	if (core->reg.pc == pc && cpu->halt.spin_halt) {
 		athrill_idle_spin_halt_after_execute(id, pc);
 	}
 #if CPU_CONFIG_XLEN == 32
@@ -379,7 +404,7 @@ static inline std_bool execute_cached(TargetCoreType *core, CoreIdType id)
 	}
 #endif
 	core->reg.x[0] = 0;
-	virtual_cpu.cores[id].elaps++;
+	cpu->cores[id].elaps++;
 	return TRUE;
 }
 
@@ -445,7 +470,7 @@ static uint8 build_block(TargetCoreType *core, RiscvDecodePage *page, RiscvDecod
  * Runs the block at the pc if it fits in budget clocks; returns the clocks
  * used (0: none run, the caller goes on one instruction at a time).
  */
-static inline uint64 execute_block(TargetCoreType *core, CoreIdType id, uint64 budget, uint64 *clock)
+static inline uint64 execute_block(CpuType *cpu, TargetCoreType *core, CoreIdType id, uint64 budget, uint64 *clock)
 {
 	uint64 pc = core->reg.pc;
 	RiscvDecodePage *page;
@@ -486,20 +511,21 @@ static inline uint64 execute_block(TargetCoreType *core, CoreIdType id, uint64 b
 	 */
 	core->access_fault = FALSE;
 	while (done + 1U < length) {
-		if (athrill_idle_spin_halt_idle_ready(id)) {
+		if (cpu->halt.idle_pc != 0U && core->reg.pc == cpu->halt.idle_pc &&
+			athrill_idle_spin_halt_idle_ready(id)) {
 			goto ended;
 		}
 		(*clock)++;
 		retired = entry->execute(core, entry);
 		done++;
-		if (core->reg.pc == entry->pc) {
+		if (core->reg.pc == entry->pc && cpu->halt.spin_halt) {
 			athrill_idle_spin_halt_after_execute(id, entry->pc);
 		}
 		if (retired != RISCV_EXEC_RETIRED) {
 			trapped++;
 		}
 		core->reg.x[0] = 0;
-		if ((core->reg.pc != entry->pc + entry->length) || core->access_fault || riscv_device_accessed) {
+		if ((core->reg.pc != entry->pc + entry->length) || core->access_fault || cpu->target_state.device.accessed) {
 			goto ended;
 		}
 		entry += entry->length >> 1U;
@@ -510,14 +536,15 @@ static inline uint64 execute_block(TargetCoreType *core, CoreIdType id, uint64 b
 	core->internal_cycle += done;
 	core->internal_instret += done - trapped;
 #endif
-	if (athrill_idle_spin_halt_idle_ready(id)) {
-		virtual_cpu.cores[id].elaps += done;
+	if (cpu->halt.idle_pc != 0U && core->reg.pc == cpu->halt.idle_pc &&
+		athrill_idle_spin_halt_idle_ready(id)) {
+		cpu->cores[id].elaps += done;
 		return done;
 	}
 	(*clock)++;
 	retired = entry->execute(core, entry);
 	done++;
-	if (core->reg.pc == entry->pc) {
+	if (core->reg.pc == entry->pc && cpu->halt.spin_halt) {
 		athrill_idle_spin_halt_after_execute(id, entry->pc);
 	}
 #if CPU_CONFIG_XLEN == 32
@@ -529,7 +556,7 @@ static inline uint64 execute_block(TargetCoreType *core, CoreIdType id, uint64 b
 	}
 #endif
 	core->reg.x[0] = 0;
-	virtual_cpu.cores[id].elaps += done;
+	cpu->cores[id].elaps += done;
 	return done;
 ended:
 #if CPU_CONFIG_XLEN == 32
@@ -538,7 +565,7 @@ ended:
 	core->internal_cycle += done;
 	core->internal_instret += done - trapped;
 #endif
-	virtual_cpu.cores[id].elaps += done;
+	cpu->cores[id].elaps += done;
 	return done;
 }
 
@@ -1404,7 +1431,7 @@ static AthrillJitCode *riscv_jit_translate(const RiscvDecodedInsn *first, uint64
 }
 
 /* execute_block() with the block's code from the JIT (same arguments and result). */
-static inline uint64 jit_execute_block(TargetCoreType *core, CoreIdType id, uint64 budget, uint64 *clock)
+static inline uint64 jit_execute_block(CpuType *cpu, TargetCoreType *core, CoreIdType id, uint64 budget, uint64 *clock)
 {
 	uint64 pc = core->reg.pc;
 	RiscvDecodePage *page;
@@ -1420,7 +1447,7 @@ static inline uint64 jit_execute_block(TargetCoreType *core, CoreIdType id, uint
 		riscv_jit_clock = clock;
 	}
 	if (clock != riscv_jit_clock) {
-		return execute_block(core, id, budget, clock);
+		return execute_block(cpu, core, id, budget, clock);
 	}
 	if ((core->pmp_epoch != riscv_jit_link_pmp_epoch) || (core->reg.privilege != riscv_jit_link_privilege)) {
 		/* links skip the fetch checks made under the mode they were made in */
@@ -1447,7 +1474,7 @@ static inline uint64 jit_execute_block(TargetCoreType *core, CoreIdType id, uint
 		return 0U;
 	}
 	if (length < riscv_jit_min_length) {
-		return execute_block(core, id, budget, clock);
+		return execute_block(cpu, core, id, budget, clock);
 	}
 	generation = ((uint64)page->generation << 8) | (uint64)entry->block_length;
 	/*
@@ -1464,7 +1491,7 @@ static inline uint64 jit_execute_block(TargetCoreType *core, CoreIdType id, uint
 		fresh = riscv_jit_translate(entry, length);
 		if (fresh == NULL) {
 			riscv_jit_translate_failures++;
-			return execute_block(core, id, budget, clock);
+			return execute_block(cpu, core, id, budget, clock);
 		}
 		athrill_jit_cache_insert(riscv_jit_cache, pc, (uint32)core->reg.privilege, generation, fresh);
 		riscv_jit_pending_slot = NULL;	/* the insert may have freed the block it belongs to */
@@ -1558,33 +1585,40 @@ void riscv_jit_test_get_counters(uint64 *blocks, uint64 *native, uint64 *called,
 
 Std_ReturnType cpu_supply_clocks(CoreIdType core_id, uint64 max_clocks, uint64 *clock, uint64 *executed)
 {
-	TargetCoreType *core = &virtual_cpu.cores[core_id].core;
+	return cpu_supply_clocks_for(&virtual_cpu, core_id, max_clocks, clock, executed);
+}
+
+Std_ReturnType cpu_supply_clocks_for(CpuType *cpu, CoreIdType core_id, uint64 max_clocks,
+	uint64 *clock, uint64 *executed)
+{
+	TargetCoreType *core = &cpu->cores[core_id].core;
 	Std_ReturnType err = STD_E_OK;
 	uint64 n = 0U;
 	uint64 done;
 
 	while (n < max_clocks) {
-		if (!batch_can_continue(core)) {
+		if (!batch_can_continue(cpu, core)) {
 			break;
 		}
-		if (athrill_idle_spin_halt_idle_ready(core_id)) {
+		if (cpu->halt.idle_pc != 0U && core->reg.pc == cpu->halt.idle_pc &&
+			athrill_idle_spin_halt_idle_ready(core_id)) {
 			(*clock)++;
 			n++;
-			err = cpu_supply_clock(core_id);
+			err = cpu_supply_clock_for(cpu, core_id);
 			if (err != STD_E_OK) {
 				break;
 			}
 			continue;
 		}
-		if (!riscv_trace_enabled) {
+		if (!cpu->target_state.trace_enabled) {
 #ifdef ATHRILL_ENABLE_JIT
 			if (riscv_jit_enabled()) {
-				done = jit_execute_block(core, core_id, max_clocks - n, clock);
+				done = jit_execute_block(cpu, core, core_id, max_clocks - n, clock);
 			} else {
-				done = execute_block(core, core_id, max_clocks - n, clock);
+				done = execute_block(cpu, core, core_id, max_clocks - n, clock);
 			}
 #else
-			done = execute_block(core, core_id, max_clocks - n, clock);
+			done = execute_block(cpu, core, core_id, max_clocks - n, clock);
 #endif
 			if (done != 0U) {
 				n += done;
@@ -1593,10 +1627,10 @@ Std_ReturnType cpu_supply_clocks(CoreIdType core_id, uint64 max_clocks, uint64 *
 		}
 		(*clock)++;
 		n++;
-		if (!riscv_trace_enabled && execute_cached(core, core_id)) {
+		if (!cpu->target_state.trace_enabled && execute_cached(cpu, core, core_id)) {
 			continue;
 		}
-		err = cpu_supply_clock(core_id);
+		err = cpu_supply_clock_for(cpu, core_id);
 		if (err != STD_E_OK) {
 			break;
 		}

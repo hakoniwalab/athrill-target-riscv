@@ -19,6 +19,9 @@ if(NOT RISCV_XLEN STREQUAL "32" AND NOT RISCV_XLEN STREQUAL "64")
 endif()
 set(ATHRILL_ADDRESS_WIDTH ${RISCV_XLEN} CACHE STRING "Athrill bus address width" FORCE)
 add_compile_definitions(CPU_CONFIG_XLEN=${RISCV_XLEN})
+if(ATHRILL_ENABLE_JIT AND ATHRILL_ENABLE_MULTI_INSTANCE)
+  message(FATAL_ERROR "RISC-V cannot combine ATHRILL_ENABLE_JIT with ATHRILL_ENABLE_MULTI_INSTANCE")
+endif()
 if(RISCV_XLEN STREQUAL "32")
   set(_riscv_erbium_default OFF)
   if(ATHRILL_ENABLE_JIT)
@@ -53,6 +56,13 @@ if(ATHRILL_ENABLE_GDB_RSP AND NOT _riscv_gdb_rsp_xml)
 endif()
 unset(_riscv_gdb_rsp_default)
 unset(_riscv_gdb_rsp_api)
+set(ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE ON)
+set(ATHRILL_TARGET_HAS_INITIAL_MPU_MAP ON)
+if(ATHRILL_ENABLE_MULTI_INSTANCE)
+  set(ATHRILL_TARGET_HAS_CONSOLE_INPUT ON)
+  set(ATHRILL_TARGET_HAS_STATE ON)
+  add_compile_definitions(ATHRILL_TARGET_HAS_STATE)
+endif()
 include("${ATHRILL_SOURCE_DIR}/cmake/AthrillCore.cmake")
 set(ATHRILL_TARGET_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
 # The Devicetree runtime and the board models (hakoniwalab/athrill-device) next to this checkout.
@@ -85,6 +95,7 @@ endif()
 target_link_libraries(athrill_riscv_config INTERFACE Threads::Threads m ${CMAKE_DL_LIBS})
 
 set(RISCV_INCLUDES
+    "${ATHRILL_DEVICE_DIR}/include"
     "${ATHRILL_SRC_DIR}" "${ATHRILL_SRC_DIR}/lib/dwarf" "${ATHRILL_SRC_DIR}/bus"
     "${ATHRILL_SRC_DIR}/cpu" "${ATHRILL_SRC_DIR}/device/mpu"
     "${ATHRILL_SRC_DIR}/debugger/interaction" "${ATHRILL_SRC_DIR}/debugger/interaction/inc"
@@ -128,6 +139,7 @@ else()
 endif()
 
 set(RISCV_CPU_SOURCES
+  src/cpu/riscv_state.c
   src/cpu/config/cpu_config.c
   src/cpu/idle_spin_halt_riscv.c
   src/device/intc/intc_cpu.c
@@ -170,7 +182,8 @@ target_include_directories(athrill_riscv_device PRIVATE
   "${ATHRILL_SRC_DIR}/device/peripheral/target" "${ATHRILL_SRC_DIR}/device/peripheral/serial/fifo"
   "${ATHRILL_APL_DIR}/include")
 riscv_target(athrill_riscv_device)
-target_link_libraries(athrill_riscv_device PRIVATE athrill_device)
+# GNU ld looks for a name only in later libraries: device.c saves the CPU, and the serial devices use athrill_std.
+target_link_libraries(athrill_riscv_device PRIVATE athrill_riscv_cpu athrill_std athrill_device)
 
 add_library(athrill_bus STATIC ${ATHRILL_BUS_SOURCES})
 riscv_target(athrill_bus)
@@ -188,8 +201,13 @@ riscv_target(athrill_std)
 
 add_executable(athrill3 "${ATHRILL_MAIN_ENTRY_SOURCE}")
 riscv_target(athrill3)
-target_link_libraries(athrill3 PRIVATE athrill_main athrill_cui athrill_riscv_cpu
+set(RISCV_EXECUTABLE_LIBRARIES athrill_main athrill_cui athrill_riscv_cpu
   athrill_riscv_device athrill_bus athrill_loader athrill_mpu athrill_std athrill_riscv_config)
+target_link_libraries(athrill3 PRIVATE ${RISCV_EXECUTABLE_LIBRARIES})
+if(ATHRILL_BUILD_CPU_MODULE)
+  athrill_add_cpu_module(athrill-cpu-riscv${RISCV_XLEN} ${RISCV_EXECUTABLE_LIBRARIES})
+  riscv_target(athrill-cpu-riscv${RISCV_XLEN})
+endif()
 if(ATHRILL_HAKONIWA_RPATH)
  set_target_properties(athrill3 PROPERTIES BUILD_RPATH "${ATHRILL_HAKONIWA_RPATH}" INSTALL_RPATH "${ATHRILL_HAKONIWA_RPATH}")
 endif()
@@ -197,6 +215,9 @@ install(TARGETS athrill3 RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
 if(BUILD_TESTING)
   add_test(NAME athrill3-usage COMMAND athrill3)
+  if(ATHRILL_ENABLE_MULTI_INSTANCE)
+    set(RISCV_MACHINE_STUB test/common/machine_stub.c)
+  endif()
   add_executable(athrill-pmp-test test/pmp_test.c src/cpu/mpu/pmp.c)
   target_include_directories(athrill-pmp-test PRIVATE src/cpu src/cpu/config src/cpu/mpu)
   riscv_target(athrill-pmp-test)
@@ -204,13 +225,13 @@ if(BUILD_TESTING)
   if(RISCV_ESP32C3)
     add_executable(athrill-esp32c3-cpu-test test/esp32c3_cpu_test.c
       ${RISCV_ESP32C3_MEMORY}
-      test/common/host_cpuemu_stub.c test/common/idle_spin_halt_stub.c)
+      test/common/host_cpuemu_stub.c test/common/idle_spin_halt_stub.c ${RISCV_MACHINE_STUB})
     riscv_target(athrill-esp32c3-cpu-test)
     target_link_libraries(athrill-esp32c3-cpu-test PRIVATE athrill_riscv_cpu athrill_mpu athrill_std)
     add_test(NAME athrill-esp32c3-cpu COMMAND athrill-esp32c3-cpu-test)
   elseif(RISCV_XLEN STREQUAL "32")
     add_executable(athrill-csr32-test test/csr32_test.c
-      test/common/host_cpuemu_stub.c test/common/idle_spin_halt_stub.c
+      test/common/host_cpuemu_stub.c test/common/idle_spin_halt_stub.c ${RISCV_MACHINE_STUB}
       src/debugger/executor/concrete_executor/dbg_target_cpu.c)
     riscv_target(athrill-csr32-test)
     target_link_libraries(athrill-csr32-test PRIVATE athrill_riscv_cpu)
@@ -221,14 +242,14 @@ if(BUILD_TESTING)
     ${RISCV_CPU_SOURCES}
     ${ATHRILL_JIT_SOURCES}
     "${ATHRILL_SRC_DIR}/main/athrill_idle_spin_halt.c"
-    src/device/device.c src/device/intc/intc.c)
+    src/device/device.c src/device/intc/intc.c ${RISCV_MACHINE_STUB})
   riscv_target(athrill-clock-counter-test)
   add_test(NAME athrill-clock-counter COMMAND athrill-clock-counter-test)
   set(_fpu_fast_test_sources test/fpu_fast_test.c
     ${RISCV_CPU_SOURCES}
     ${ATHRILL_JIT_SOURCES}
     "${ATHRILL_SRC_DIR}/main/athrill_idle_spin_halt.c"
-    src/device/device.c src/device/intc/intc.c)
+    src/device/device.c src/device/intc/intc.c ${RISCV_MACHINE_STUB})
   add_executable(athrill-fpu-fast-test ${_fpu_fast_test_sources})
   riscv_target(athrill-fpu-fast-test)
   target_compile_definitions(athrill-fpu-fast-test PRIVATE ATHRILL_FPU_FAST_TEST=1)
@@ -248,7 +269,7 @@ if(BUILD_TESTING)
     add_executable(athrill-jit-diff-test test/jit_diff_test.c
       ${RISCV_CPU_SOURCES} ${ATHRILL_JIT_SOURCES}
       "${ATHRILL_SRC_DIR}/main/athrill_idle_spin_halt.c"
-      src/device/device.c src/device/intc/intc.c)
+      src/device/device.c src/device/intc/intc.c ${RISCV_MACHINE_STUB})
     riscv_target(athrill-jit-diff-test)
     target_compile_definitions(athrill-jit-diff-test PRIVATE ATHRILL_JIT_DIFF_TEST=1)
     add_test(NAME athrill-jit-diff COMMAND athrill-jit-diff-test)
@@ -258,19 +279,19 @@ if(BUILD_TESTING)
     "${ATHRILL_SRC_DIR}/lib/symbol_ops.c")
   riscv_target(athrill-symbol-lookup-test)
   add_test(NAME athrill-symbol-lookup COMMAND athrill-symbol-lookup-test)
-  add_executable(athrill-mmio-register-test test/mmio_register_test.c)
+  add_executable(athrill-mmio-register-test test/mmio_register_test.c ${RISCV_MACHINE_STUB})
   riscv_target(athrill-mmio-register-test)
   add_test(NAME athrill-mmio-register COMMAND athrill-mmio-register-test)
   # Decoder dump for test/crosscheck_decoder.py.
-  add_executable(athrill-decoder-dump test/decoder_dump.c test/common/host_cpuemu_stub.c)
+  add_executable(athrill-decoder-dump test/decoder_dump.c test/common/host_cpuemu_stub.c ${RISCV_MACHINE_STUB})
   riscv_target(athrill-decoder-dump)
   target_link_libraries(athrill-decoder-dump PRIVATE athrill_riscv_cpu
     athrill_riscv_device athrill_bus athrill_mpu athrill_std
     athrill_riscv_config athrill_riscv_device)
   add_executable(athrill-decode-benchmark test/decode_benchmark.c
-    ${RISCV_CPU_SOURCES} ${ATHRILL_JIT_SOURCES} test/common/idle_spin_halt_stub.c)
+    ${RISCV_CPU_SOURCES} ${ATHRILL_JIT_SOURCES} test/common/host_cpuemu_stub.c test/common/idle_spin_halt_stub.c ${RISCV_MACHINE_STUB})
   riscv_target(athrill-decode-benchmark)
-  add_executable(athrill-decode-test test/decode_test.c test/common/host_cpuemu_stub.c)
+  add_executable(athrill-decode-test test/decode_test.c test/common/host_cpuemu_stub.c ${RISCV_MACHINE_STUB})
   riscv_target(athrill-decode-test)
   # The memory map in athrill_riscv_config refers to the device registers,
   # so the device library follows it again for single-pass linkers (GNU ld).
@@ -331,6 +352,14 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/test/crosscheck_decoder.py"
       --dump $<TARGET_FILE:athrill-decoder-dump>)
   endif()
+  # The program NAME: the one built here, else the one that comes with the sources.
+  function(riscv_test_program variable name)
+    set(file "${RISCV_FIRMWARE_DIR}/${name}")
+    if(NOT RISCV_FIRMWARE_TESTS AND NOT EXISTS "${file}")
+      set(file "${CMAKE_CURRENT_SOURCE_DIR}/test/prebuilt/${name}")
+    endif()
+    set(${variable} "${file}" PARENT_SCOPE)
+  endfunction()
   set(_runner "${CMAKE_CURRENT_SOURCE_DIR}/test/run_firmware_test.py")
   set(_erbium "${CMAKE_CURRENT_SOURCE_DIR}/test/erbium")
   # The board from athrill-device's Erbium Devicetree (absolute path for CTest).
@@ -338,18 +367,17 @@ if(BUILD_TESTING)
   set(_erbium_config "${CMAKE_BINARY_DIR}/erbium-device-config.txt")
   file(WRITE "${_erbium_config}"
     "${_erbium_base_config}DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/erbium/erbium.dtb\n")
-  # Text on the UART and interrupts of an ESP32-C3, when test/esp32c3/build.sh has made the programs.
+  # Text on the UART and interrupts of an ESP32-C3.
   if(RISCV_ESP32C3 AND Python3_FOUND)
     file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
       "DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb\nDEVICE_CPU_FREQ 160\n")
     foreach(_program uart interrupt)
-      if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-${_program}-test.elf")
-        add_test(NAME firmware-esp32c3-${_program} COMMAND Python3::Interpreter "${_runner}"
-          --athrill $<TARGET_FILE:athrill3>
-          --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
-          --device-config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
-          --elf "${RISCV_FIRMWARE_DIR}/esp32c3-${_program}-test.elf" --clocks 6000000)
-      endif()
+      riscv_test_program(_program_elf esp32c3-${_program}-test.elf)
+      add_test(NAME firmware-esp32c3-${_program} COMMAND Python3::Interpreter "${_runner}"
+        --athrill $<TARGET_FILE:athrill3>
+        --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+        --device-config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
+        --elf "${_program_elf}" --clocks 6000000)
     endforeach()
     # The chip's own ROM and an official image of AtomVM, which the user gets: README.md.
     if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin")
@@ -362,6 +390,101 @@ if(BUILD_TESTING)
         --device-config "${CMAKE_BINARY_DIR}/esp32c3-atomvm-config.txt"
         --elf "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" --clocks 200000000
         --expect "AtomVM finished with return value: ok")
+    endif()
+  endif()
+  if(ATHRILL_ENABLE_MULTI_INSTANCE AND Python3_FOUND)
+    set(state_variant rv${RISCV_XLEN})
+    if(RISCV_ESP32C3)
+      set(state_variant esp32c3)
+    endif()
+    set(state_spec "${CMAKE_CURRENT_BINARY_DIR}/state-spec")
+    file(MAKE_DIRECTORY "${state_spec}")
+    foreach(spec state-not-saved.txt state-versions.txt)
+      set(source "${CMAKE_CURRENT_SOURCE_DIR}/docs/${spec}")
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+      file(STRINGS "${source}" lines)
+      file(WRITE "${state_spec}/${spec}" "")
+      foreach(line IN LISTS lines)
+        if(NOT line MATCHES "# only " OR line MATCHES "# only (.* )?${state_variant}( |$)")
+          file(APPEND "${state_spec}/${spec}" "${line}\n")
+        endif()
+      endforeach()
+    endforeach()
+    get_target_property(state_includes athrill_riscv_device INCLUDE_DIRECTORIES)
+    get_target_property(state_defines athrill_riscv_config INTERFACE_COMPILE_DEFINITIONS)
+    list(APPEND state_defines ATHRILL_TARGET_HAS_STATE ATHRILL_ENABLE_MULTI_INSTANCE
+      ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE ATHRILL_ADDRESS_WIDTH=${RISCV_XLEN}
+      CPU_CONFIG_XLEN=${RISCV_XLEN} CPU_CONFIG_ESP32C3=${RISCV_ESP32C3}
+      CPU_CONFIG_ERBIUM_COMPAT=${RISCV_ERBIUM_COMPAT})
+    list(TRANSFORM state_defines REPLACE "=ON$" "=1")
+    list(TRANSFORM state_defines REPLACE "=OFF$" "=0")
+    list(TRANSFORM state_includes PREPEND "-I")
+    list(TRANSFORM state_defines PREPEND "-D")
+    set(state_tool "${ATHRILL_DEVICE_DIR}/tools/state_fields.py")
+    set(state_args --spec "${state_spec}" ${state_includes} ${state_defines}
+      --root riscv_state.c riscv_core_state TargetCoreType,CpuRegisterType,RiscvCsrType
+      --root device.c target_cpu_state TargetCpuStateType,RiscvDeviceState)
+    if(RISCV_ESP32C3)
+      list(APPEND state_args --root esp32c3_intmtx.c athrill_esp32c3_intmtx_fields AthrillEsp32c3Intmtx)
+    endif()
+    list(APPEND state_args "${ATHRILL_TARGET_SOURCE_DIR}/cpu/riscv_state.c" "${ATHRILL_TARGET_SOURCE_DIR}/device/device.c")
+    if(RISCV_ESP32C3)
+      list(APPEND state_args "${ATHRILL_DEVICE_DIR}/src/esp32c3_intmtx.c")
+    endif()
+    add_test(NAME state-fields COMMAND Python3::Interpreter -B "${state_tool}" ${state_args})
+    add_test(NAME state-fields-mutations COMMAND Python3::Interpreter -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/test_state_fields.py" "${state_tool}" ${state_args})
+    set_tests_properties(state-fields state-fields-mutations PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    if(RISCV_ESP32C3)
+      riscv_test_program(_snapshot_elf esp32c3-snapshot.elf)
+      riscv_test_program(_snapshot_dtb esp32c3-snapshot.dtb)
+      foreach(skip 0 1)
+        add_test(NAME snapshot-esp32c3-skip-${skip} COMMAND Python3::Interpreter -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/run.py" $<TARGET_FILE:athrill3>
+          "${_snapshot_elf}" "${_snapshot_dtb}" ${skip})
+        set_tests_properties(snapshot-esp32c3-skip-${skip} PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+      endforeach()
+    endif()
+    # The files of firmware-esp32c3-atomvm
+    if(RISCV_ESP32C3 AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin")
+      foreach(skip 0 1)
+        add_test(NAME snapshot-esp32c3-atomvm-skip-${skip} COMMAND Python3::Interpreter -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/atomvm.py" $<TARGET_FILE:athrill3>
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb"
+          "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin" "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" ${skip})
+        set_tests_properties(snapshot-esp32c3-atomvm-skip-${skip} PROPERTIES TIMEOUT 300)
+      endforeach()
+    endif()
+    if(RISCV_ESP32C3)
+      set(_machine_config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt")
+      set(_machine_memory_a "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt")
+      set(_machine_memory_b "${_machine_memory_a}")
+      riscv_test_program(_machine_elf_a esp32c3-uart-test.elf)
+      riscv_test_program(_machine_elf_b esp32c3-interrupt-test.elf)
+    elseif(RISCV_ERBIUM_COMPAT)	# both programs check Erbium's behaviour
+      set(_machine_config "${CMAKE_BINARY_DIR}/rv64-machine-config.txt")
+      file(WRITE "${_machine_config}" "DEBUG_FUNC_ENABLE_SKIP_CLOCK 1\n")
+      set(_machine_memory_a "${CMAKE_CURRENT_SOURCE_DIR}/test/rv64i/memory.txt")
+      set(_machine_memory_b "${CMAKE_CURRENT_SOURCE_DIR}/test/rv64f/memory.txt")
+      riscv_test_program(_machine_elf_a rv64i-selftest.elf)
+      riscv_test_program(_machine_elf_b rv64f-selftest-erbium.elf)
+    endif()
+    if(_machine_elf_a)
+      add_executable(athrill-machine-test test/machine/run.cpp)
+      riscv_target(athrill-machine-test)
+      if(APPLE OR MSVC)
+        target_link_libraries(athrill-machine-test PRIVATE ${RISCV_EXECUTABLE_LIBRARIES})
+      else()
+        target_link_libraries(athrill-machine-test PRIVATE -Wl,--start-group
+          ${RISCV_EXECUTABLE_LIBRARIES} -Wl,--end-group)
+      endif()
+      foreach(mode pair repeat failure)
+        add_test(NAME machines-${mode} COMMAND Python3::Interpreter -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/machine/run.py" ${mode}
+          $<TARGET_FILE:athrill3> $<TARGET_FILE:athrill-machine-test> "${_machine_config}"
+          "${_machine_memory_a}" "${_machine_elf_a}" "${_machine_memory_b}" "${_machine_elf_b}")
+        set_tests_properties(machines-${mode} PROPERTIES TIMEOUT 180)
+      endforeach()
     endif()
   endif()
   if(RISCV_XLEN STREQUAL "64" AND Python3_FOUND AND (RISCV_FIRMWARE_TESTS OR EXISTS "${RISCV_FIRMWARE_DIR}/rv64i-selftest.elf"))

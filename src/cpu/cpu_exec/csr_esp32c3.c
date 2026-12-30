@@ -24,9 +24,8 @@ void riscv_esp32c3_reset(TargetCoreType *core)
 	}
 }
 
-static uint32 trigger_control(uint32 value)
+static uint32 trigger_control(TargetCoreType *core, uint32 value)
 {
-	static std_bool warned;
 	uint32 match = (value >> 7U) & 15U;
 
 	/* TRM 1.7.5: only exact and masked matches are available in M-mode. */
@@ -34,9 +33,9 @@ static uint32 trigger_control(uint32 value)
 	if (match != 0U) {
 		value |= 1U << 7U;
 	}
-	if (!warned && (value & 7U) != 0U && (value & 0x48U) != 0U) {
+	if (!core->warned_trigger && (value & 7U) != 0U && (value & 0x48U) != 0U) {
 		fprintf(stderr, "WARNING: ESP32-C3 triggers are stored but never fire\n");
-		warned = TRUE;
+		core->warned_trigger = TRUE;
 	}
 	return TDATA1_FIXED | value;
 }
@@ -118,7 +117,7 @@ std_bool riscv_esp32c3_csr_access(TargetCoreType *core, uint32 number, RiscvReg 
 	case 0x7a1U:
 		reg = &csr->tdata1[csr->tselect];
 		if (write) {
-			*value = trigger_control(*value);
+			*value = trigger_control(core, *value);
 		}
 		break;
 	case 0x7a2U:
@@ -174,7 +173,6 @@ void riscv_begin_count_rv32(TargetCoreType *core)
 
 void riscv_count_rv32(TargetCoreType *core, uint64 clocks, uint64 retired)
 {
-	static std_bool warned;
 	uint64 count = core->reg.csr.mpccr;
 
 	core->internal_instret += retired;
@@ -188,9 +186,9 @@ void riscv_count_rv32(TargetCoreType *core, uint64 clocks, uint64 retired)
 	else if ((core->counter_events & COUNT_INST) != 0U) {
 		count += retired;
 	}
-	else if (!warned) {
+	else if (!core->warned_counter) {
 		fprintf(stderr, "WARNING: ESP32-C3 performance counter models only CYCLE and INST\n");
-		warned = TRUE;
+		core->warned_counter = TRUE;
 	}
 	if ((core->counter_mode & COUNT_SATURATE) != 0U && count > 0xffffffffU) {
 		count = 0xffffffffU;

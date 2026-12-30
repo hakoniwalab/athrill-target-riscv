@@ -129,6 +129,8 @@ The flash image is only read: what a program writes is gone at the end.
 CMake registers the test `firmware-esp32c3-atomvm` when `<build>/firmware` has
 `esp32c3-rom.elf` and `esp32c3-atomvm-flash.bin`, made as above.
 
+A run can be saved and gone on from later: [docs/snapshot.md](docs/snapshot.md).
+
 ### Test programs
 
 `test/esp32c3/build.sh` builds small programs without the ROM and ESP-IDF:
@@ -138,7 +140,7 @@ test/esp32c3/build.sh <build>/firmware/esp32c3-uart-test.elf uart_test.c
 test/esp32c3/build.sh <build>/firmware/esp32c3-interrupt-test.elf interrupt_test.c
 ```
 
-After that CMake registers the tests `firmware-esp32c3-uart` and `firmware-esp32c3-interrupt`.
+The tests `firmware-esp32c3-uart` and `firmware-esp32c3-interrupt` take them from there, else from `test/prebuilt`.
 
 ## Faster: a block JIT
 
@@ -159,7 +161,7 @@ Both runs print the same console bytes and retire the same 1,493,367,748 instruc
 memory after every call.
 
 The JIT is off by default. It needs the [sljit](https://github.com/zherczeg/sljit) checkout next to `athrill`
-(commit `23d64b7`), the CMake option `-DATHRILL_ENABLE_JIT=ON` and, in the device configuration,
+(at the commit in [versions.txt](versions.txt)), the CMake option `-DATHRILL_ENABLE_JIT=ON` and, in the device configuration,
 `DEVICE_CONFIG_RISCV_JIT 1`. It is an experiment, so far tested on Apple Silicon only.
 
 ## Debugging with GDB or LLDB
@@ -235,6 +237,11 @@ objdump decoder cross-check becomes a CTest, and configuration fails if Docker
 or Python is missing. Without it, a configure that finds no firmware warns
 that the firmware tests are not registered.
 
+`test/prebuilt` has the programs of the tests with several machines and of the
+snapshots, so that these need no RISC-V compiler. They contain only sources of
+this repository; `test/prebuilt/build.sh` builds them again (last with clang
+22.1.8 and LLD 20.1.5). Programs in `<build>/firmware` come first.
+
 Each self-test prints `PASS <check>` / `FAIL <check>` lines and ends with
 `SELFTEST PASS` or `SELFTEST FAIL <count>`; `test/run_firmware_test.py`
 fails the CTest unless `SELFTEST PASS` appears with no `FAIL` line. With
@@ -264,11 +271,14 @@ faster execution paths, must print the same values as the traced run.
 
 ## Checkout and build
 
-Place this repository next to the Athrill core:
+Place this repository next to the Athrill core and
+[athrill-device](https://github.com/hakoniwalab/athrill-device), at the commits
+in [versions.txt](versions.txt), which were tested together:
 
 ```text
 workspace/
   athrill/
+  athrill-device/
   athrill-target-riscv/
 ```
 

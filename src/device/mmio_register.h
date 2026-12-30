@@ -1,7 +1,7 @@
 #ifndef ATHRILL_MMIO_REGISTER_H
 #define ATHRILL_MMIO_REGISTER_H
 
-#include "std_types.h"
+#include "device_access.h"
 
 /*
  * Byte, halfword and word accesses to a block of 32-bit device registers.
@@ -17,8 +17,6 @@
  * An access that crosses a word boundary (possible with misaligned
  * accesses) covers two registers.
  */
-/* Set by every device register access (see cpu_batch_can_continue()). */
-extern std_bool riscv_device_accessed;
 
 typedef uint32 (*MmioReadRegister)(AthrillAddrType word_address);
 typedef void (*MmioWriteRegister)(AthrillAddrType word_address, uint32 value);
