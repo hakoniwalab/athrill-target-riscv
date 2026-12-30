@@ -109,9 +109,8 @@ int set_rounding(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 	else {
 		return -1;
 	}
-	/* RMM ties are repaired explicitly by integer conversions.  Native
-	 * operations use nearest-even; exact halfway binary32 arithmetic cases
-	 * are detected and adjusted by fp_binary/fp_fused below. */
+	/* The host has no RMM. The operations round to nearest-even, and
+	 * rmm_adjust() repairs the ties. */
 	/* only this function sets the host's rounding mode: set it when it changes */
 	if (host_mode != fp_host_round) {
 		fesetround(host_mode);
@@ -123,9 +122,10 @@ int set_rounding(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 int fp_finish(
 	TargetCoreType *core,
 	const RiscvDecodedInsn *decoded,
-	uint32 bits)
+	uint32 bits,
+	uint32 flags)
 {
-	core->reg.fcsr |= fp_host_flags();
+	core->reg.fcsr |= flags;
 	if (CPU_CONFIG_ERBIUM_COMPAT && is_denormal_bits(bits)) {
 		bits &= 0x80000000U;
 		core->reg.fcsr |= FFLAG_UF | FFLAG_NX;

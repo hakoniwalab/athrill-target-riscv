@@ -21,7 +21,8 @@ void fp_dirty(TargetCoreType *core);
 uint32 fp_read(TargetCoreType *core, uint8 reg);
 void fp_write(TargetCoreType *core, uint8 reg, uint32 bits);
 int set_rounding(TargetCoreType *core, const RiscvDecodedInsn *decoded);
-int fp_finish(TargetCoreType *core, const RiscvDecodedInsn *decoded, uint32 bits);
+/* flags: fp_host_flags(), read before any other operation of the host. */
+int fp_finish(TargetCoreType *core, const RiscvDecodedInsn *decoded, uint32 bits, uint32 flags);
 uint32 rmm_adjust(double exact_high, double exact_low, uint32 rounded_bits);
 
 /*

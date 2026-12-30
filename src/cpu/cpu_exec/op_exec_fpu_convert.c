@@ -2,7 +2,6 @@
 
 #include "op_exec_fpu_internal.h"
 
-#include <fenv.h>
 #include <math.h>
 #include <stdint.h>
 
@@ -32,33 +31,43 @@ int op_exec_fmv_w_x(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 	return op_exec_advance(core, decoded);
 }
 
-static long double round_integer(long double value, uint32 rm)
+/*
+ * Rounds a binary32 value to an integer, with neither the host's rounding mode
+ * (an earlier instruction may have changed it) nor its math library's functions for it. A double
+ * holds the value and every step here exactly. No branch depends on the
+ * fraction or the sign: a host cannot predict those.
+ */
+static double round_integer(double value, uint32 rm)
 {
-	long double lower;
-	long double fraction;
+	sint32 whole;
+	sint32 odd;
+	double rest;
 
-	if (rm == 1U) {
-		return truncl(value);
+	if (fabs(value) >= 0x1p23) {	/* no fraction bits; infinity too */
+		return value;
 	}
-	if (rm == 2U) {
-		return floorl(value);
+	whole = (sint32)value;	/* towards zero, so the rest has the value's sign */
+	rest = value - (double)whole;
+	odd = whole & 1;
+	switch (rm) {
+	case 1U:	/* RTZ */
+		break;
+	case 2U:	/* RDN */
+		whole -= (rest < 0.0);
+		break;
+	case 3U:	/* RUP */
+		whole += (rest > 0.0);
+		break;
+	case 0U:	/* RNE: ties to even */
+		whole += (rest > 0.5) | ((rest == 0.5) & odd);
+		whole -= (rest < -0.5) | ((rest == -0.5) & odd);
+		break;
+	default:	/* RMM: ties away from zero */
+		whole += (rest >= 0.5);
+		whole -= (rest <= -0.5);
+		break;
 	}
-	if (rm == 3U) {
-		return ceill(value);
-	}
-	if (rm == 0U) {
-		return nearbyintl(value);
-	}
-	/*
-	 * RMM: round to nearest, ties away from zero. Work on the magnitude so
-	 * that negative ties go away from zero too (-2.5 -> -3, not -2).
-	 */
-	lower = floorl(fabsl(value));
-	fraction = fabsl(value) - lower;
-	if (fraction >= 0.5L) {
-		lower += 1.0L;
-	}
-	return copysignl(lower, value);
+	return (double)whole;
 }
 
 static int fp_to_integer(
@@ -69,10 +78,10 @@ static int fp_to_integer(
 {
 	uint32 bits;
 	uint32 rm;
-	long double value;
-	long double rounded;
-	long double minimum;
-	long double upper_limit;
+	double value;
+	double rounded;
+	double minimum;
+	double upper_limit;
 	uint64 result;
 
 	if (!fp_enabled(core)) {
@@ -88,9 +97,9 @@ static int fp_to_integer(
 	}
 	bits = fp_read(core, decoded->rs1);
 	value = bits_float(bits);
-	minimum = unsigned_value ? 0.0L : (long_value ? -0x1p63L : -0x1p31L);
-	upper_limit = unsigned_value ? (long_value ? 0x1p64L : 0x1p32L) :
-		(long_value ? 0x1p63L : 0x1p31L);
+	minimum = unsigned_value ? 0.0 : (long_value ? -0x1p63 : -0x1p31);
+	upper_limit = unsigned_value ? (long_value ? 0x1p64 : 0x1p32) :
+		(long_value ? 0x1p63 : 0x1p31);
 	if (is_nan_bits(bits)) {
 		result = unsigned_value ? (long_value ? UINT64_MAX : UINT32_MAX) :
 			(long_value ? INT64_MAX : INT32_MAX);
@@ -151,9 +160,15 @@ static int integer_to_fp(
 	std_bool unsigned_value,
 	std_bool long_value)
 {
+	const RiscvReg value = core->reg.x[decoded->rs1];
 	volatile float result;
+	uint32 bits;
+	uint32 flags;
+	uint64 magnitude;
+	int rounding;
 
-	if (!fp_enabled(core) || set_rounding(core, decoded) < 0) {
+	rounding = set_rounding(core, decoded);
+	if (!fp_enabled(core) || rounding < 0) {
 		return fp_illegal(core, decoded);
 	}
 	if (CPU_CONFIG_ERBIUM_COMPAT && long_value) {
@@ -162,18 +177,35 @@ static int integer_to_fp(
 	}
 	fp_host_clear_flags();
 	if (unsigned_value && long_value) {
-		result = (float)core->reg.x[decoded->rs1];
+		result = (float)value;
 	}
 	else if (unsigned_value) {
-		result = (float)(uint32)core->reg.x[decoded->rs1];
+		result = (float)(uint32)value;
 	}
 	else if (long_value) {
-		result = (float)(sint64)core->reg.x[decoded->rs1];
+		result = (float)(sint64)value;
 	}
 	else {
-		result = (float)(sint32)core->reg.x[decoded->rs1];
+		result = (float)(sint32)value;
 	}
-	return fp_finish(core, decoded, float_bits(result));
+	flags = fp_host_flags();
+	bits = float_bits(result);
+	if (rounding == 4) {
+		magnitude = long_value ? value : (uint32)value;
+		if ((bits >> 31U) != 0U) {
+			magnitude = long_value ? 0U - magnitude : (uint32)(0U - magnitude);
+		}
+		/*
+		 * A midpoint between two floats has 25 significant bits, so a value
+		 * of 54 bits or more with one of its lowest 11 bits set is none.
+		 * All others are exact in double.
+		 */
+		if ((magnitude < (1ULL << 53U)) || ((magnitude & 0x7ffU) == 0U)) {
+			bits = (bits & 0x80000000U) |
+				rmm_adjust((double)magnitude, 0.0, bits & 0x7fffffffU);
+		}
+	}
+	return fp_finish(core, decoded, bits, flags);
 }
 
 int op_exec_fcvt_s_w(TargetCoreType *core, const RiscvDecodedInsn *decoded)
