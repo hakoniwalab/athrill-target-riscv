@@ -34,6 +34,11 @@ local interrupts and the PLIC (sources 1 to 6) stay in the target. The machine t
 | `DEVICE_CONFIG_DEVICE_TREE` | The board's Devicetree blob. Athrill logs its SHA-256 and every model it builds (`DEVICE_TREE`, `DEVICE_MODEL` lines); a blob that does not build stops Athrill. | Absent: no board devices (the CPU, its local interrupts and the PLIC only; enough for bare-metal tests). | `DEVICE_CONFIG_DEVICE_TREE athrill-device/boards/erbium/erbium.dtb` |
 | `DEVICE_CONFIG_DEVICE_PLUGIN_<n>` | A model plugin for a compatible, as `compatible=library-path` (`,` written `%2C`); `<n>` counts from 0 without gaps. | Absent: built-in models only. | `DEVICE_CONFIG_DEVICE_PLUGIN_0 vendor%2Cchip=libchip.dylib` |
 
+On the ESP32-C3, writes to model registers end the CPU batch. With built-in models alone,
+reads run at the current clock and the model calls `end_batch` when the next instruction
+needs to see an effect of the read. Configuring any plugin makes every model register
+read end the batch on that machine, as on the other targets.
+
 `DEVICE_CONFIG_ERBIUM_TIMER_FREQ` is no longer read: the frequency is part of the board description.
 
 The Hakoniwa sensor device (PX4's `hako_sensor_device` driver) is the node `hakoniwa,sensor-registers` of

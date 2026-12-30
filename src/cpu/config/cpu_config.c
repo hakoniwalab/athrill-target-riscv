@@ -340,8 +340,8 @@ clock_done:
 /*
  * Batched execution (ATHRILL_TARGET_BATCH_CLOCKS, see std_cpu_ops.h).
  *
- * A batch continues unless the CPU halted or the last instruction touched
- * a device register (which may have moved a device event).
+ * A batch continues unless the CPU halted or a device needs a tick
+ * before the next instruction.
  */
 static std_bool batch_can_continue(CpuType *cpu, const TargetCoreType *core)
 {

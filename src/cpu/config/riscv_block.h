@@ -40,7 +40,7 @@ static inline std_bool code_unchanged(const RiscvDecodedInsn *decoded)
  *
  * Within a block nothing but the instructions changes the interrupt state
  * (mip, mie, mstatus.MIE, the privilege): CSR accesses and mret end it,
- * and a device register access ends it (and the batch) right after the
+ * and a device request to end the batch stops it right after the
  * instruction, as in execute_cached(). An instruction that traps leaves the
  * pc off the next entry and ends it too. So a block that starts with no
  * interrupt to take (intc_interrupt_takeable(); one pending but globally
