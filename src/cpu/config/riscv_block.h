@@ -85,7 +85,7 @@ static inline uint8 build_block(TargetCoreType *core, RiscvDecodePage *page, Ris
 }
 
 /*
- * Runs the block at the pc if it fits in budget clocks; returns the clocks
+ * Runs up to budget instructions of the block at the pc; returns the clocks
  * used (0: none run, the caller goes on one instruction at a time).
  */
 static inline uint64 execute_block(CpuType *cpu, TargetCoreType *core, CoreIdType id, uint64 budget, uint64 *clock)
@@ -94,6 +94,7 @@ static inline uint64 execute_block(CpuType *cpu, TargetCoreType *core, CoreIdTyp
 	RiscvDecodePage *page;
 	RiscvDecodedInsn *entry;
 	uint64 length;
+	uint32 generation;
 	uint64 done = 0U;
 	uint64 trapped = 0U;
 	int retired;
@@ -116,14 +117,18 @@ static inline uint64 execute_block(CpuType *cpu, TargetCoreType *core, CoreIdTyp
 		(void)build_block(core, page, entry);
 	}
 	length = entry->block_length;
-	if ((length == 0U) || (length > budget)) {
+	generation = page->generation;
+	if ((length == 0U) || (budget == 0U)) {
 		return 0U;
+	}
+	if (length > budget) {
+		length = budget;
 	}
 	/*
 	 * Only CSR instructions read or write the cycle and instruction
 	 * counters, and a CSR instruction can only be the last of a block. So
 	 * the counters are brought up to date once, before the last
-	 * instruction or when the block ends early, instead of after each
+	 * instruction we run or when the block ends early, instead of after each
 	 * instruction. A faulting instruction ends the block, so access_fault
 	 * is cleared once.
 	 */
@@ -143,7 +148,9 @@ static inline uint64 execute_block(CpuType *cpu, TargetCoreType *core, CoreIdTyp
 			trapped++;
 		}
 		core->reg.x[0] = 0;
-		if ((core->reg.pc != entry->pc + entry->length) || core->access_fault || cpu->target_state.device.accessed) {
+		/* A store may have overwritten an instruction still to run. */
+		if ((core->reg.pc != entry->pc + entry->length) || core->access_fault ||
+			cpu->target_state.device.accessed || page->generation != generation) {
 			goto ended;
 		}
 		entry += entry->length >> 1U;

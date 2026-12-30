@@ -88,6 +88,15 @@ typedef struct {
     uint64 hi[16];
 } RiscvPmpTable;
 
+#if CPU_CONFIG_XLEN == 32
+typedef struct {
+    uint64 epoch;
+    uint32 base;
+    RiscvPrivilege privilege;
+    std_bool valid, allowed;
+} RiscvPmpPage;
+#endif
+
 /*
  * Decode cache: an array of decoded instructions for each 4 KiB page of
  * code (one entry per halfword), allocated when the page is first run and
@@ -151,6 +160,9 @@ typedef struct TargetCoreTypeTag {
     uint32 counter_inhibit;    /* The inhibit mask for the instruction in progress. */
 #endif
     RiscvPmpTable pmp_table;
+#if CPU_CONFIG_XLEN == 32
+    RiscvPmpPage pmp_read_page, pmp_write_page;
+#endif
     RiscvMemoryWindow memory_window;
     uint64 trace_store_address, trace_store_value;
     uint8 trace_store_size, trace_store_valid;

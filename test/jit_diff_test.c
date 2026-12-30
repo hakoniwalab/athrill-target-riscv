@@ -4,13 +4,13 @@
 #include "std_device_ops.h"
 #include "athrill_idle_spin_halt.h"
 #include "riscv_decode.h"
+#include "riscv_jit.h"
 #include "device_access.h"
 #include "device_tree.h"
 #include "mpu_ops.h"
 #if CPU_CONFIG_XLEN == 32
 #include "csr_rv32.h"
 #include "pmp.h"
-#include "riscv_jit.h"
 #include "riscv_state.h"
 #endif
 #include <inttypes.h>
@@ -23,6 +23,7 @@
 #define OTHER_CODE 0x200U
 #define IDLE_PC 0x180U
 #define DATA 0x1000U
+#define TEST_DEVICE 0x9000U
 #define MAX_INSNS 64U
 #define RANDOM_SEED 0x6a09e667U
 
@@ -77,7 +78,6 @@ int symbol_get_func(char *name, uint32 length, AthrillAddrType *address, uint32 
 #define PAGE_SIZE (1U << RISCV_DECODE_PAGE_SHIFT)
 #define TEST_RAM (2U * PAGE_SIZE)
 #define TEST_ROM 0x8000U
-#define TEST_DEVICE 0x9000U
 #define TEST_PARTIAL 0xa000U
 #define TEST_CODE 0x40010000U
 
@@ -121,6 +121,12 @@ static Std_ReturnType range(AthrillAddrType address, uint32 size, uint8 **p)
 		if (size > region->size - offset) return STD_E_INVALID;
 		if (region->start == TEST_DEVICE) riscv_device_accessed = TRUE;
 		*p = &memory[region->offset + offset];
+		return STD_E_OK;
+	}
+#else
+	if (address == TEST_DEVICE && size <= 4U) {
+		riscv_device_accessed = TRUE;
+		*p = &memory[DATA];
 		return STD_E_OK;
 	}
 #endif
@@ -839,6 +845,149 @@ static void one_supply(TargetCoreType *core, uint64 budget, Result *out)
 	capture(out, core, done, b0, n0, c0, rc0, t0);
 }
 
+/* Link a two-instruction jump to the 64-instruction block. Use RAM during
+ * warmup so a device, trap or code store only happens in the measured run. */
+static void prepare_cut(const Plan *p, std_bool linked, std_bool jit)
+{
+	TargetCoreType *core = &virtual_cpu.cores[0].core;
+	Result warm;
+
+	init_core(core, p);
+	riscv_jit_test_set_enabled(jit);
+	riscv_device_accessed = FALSE;
+	test_clock = 7U;
+	/* A trap or a taken branch can finish the second supply past the block. */
+	for (uint32 i = 0U; i < MAX_INSNS; i++) {
+		put32(OTHER_CODE + 4U * (MAX_INSNS + i), i_insn(1, 7U, 0U, 7U, 0x13U));
+	}
+	if (linked) {
+		CpuRegisterType initial = core->reg;
+		put32(CODE, i_insn(1, 6U, 0U, 6U, 0x13U));
+		put32(CODE + 4U, j_insn(OTHER_CODE - CODE - 4U, 0U));
+		decode_one(core, CODE, 4U);
+		decode_one(core, CODE + 4U, 4U);
+		core->reg.pc = CODE;
+		core->reg.x[10] = DATA;
+		core->reg.x[12] = 1U;	/* fall through the branch while warming the link */
+		one_supply(core, 2U, &warm);
+		one_supply(core, MAX_INSNS, &warm);
+		/* The first translation may have dropped the pending link. */
+		core->reg.pc = CODE;
+		one_supply(core, 2U, &warm);
+		one_supply(core, MAX_INSNS, &warm);
+		if (jit && warm.links == 0U) fail_field(p->name, "warm link");
+		core->reg = initial;
+		core->reg.pc = CODE;
+		virtual_cpu.cores[0].elaps = 0U;
+		test_clock = 7U;
+	}
+	core->internal_cycle = 100U;
+	core->internal_instret = 200U;
+#if CPU_CONFIG_ESP32C3
+	core->reg.csr.mpccr = 10U;
+	core->reg.csr.mpcer = 1U;
+	core->reg.csr.mpcmr = 1U;
+#elif CPU_CONFIG_XLEN == 32
+	core->reg.csr.mcountinhibit = 1U;
+#endif
+}
+
+static void single_steps(TargetCoreType *core, uint32 budget, Result *out)
+{
+	uint32 done = 0U;
+	while (done < budget) {
+		if (riscv_device_accessed) {
+			riscv_device_accessed = FALSE;
+			break;
+		}
+		test_clock++;
+		(void)cpu_supply_clock(0);
+		done++;
+	}
+	capture(out, core, done, 0U, 0U, 0U, 0U, 0U);
+}
+
+static void check_cut(const Plan *p, uint32 cut, std_bool linked)
+{
+	TargetCoreType *core = &virtual_cpu.cores[0].core;
+	Result reference[2], actual;
+	uint32 first = cut + (linked ? 2U : 0U);
+	uint32 rest = MAX_INSNS - cut;
+
+	prepare_cut(p, linked, FALSE);
+	single_steps(core, first, &reference[0]);
+	if (rest) single_steps(core, rest, &reference[1]);
+	for (uint32 jit = 0U; jit <= 1U; jit++) {
+		prepare_cut(p, linked, jit);
+		if (linked) {
+			one_supply(core, first, &actual);
+			if (jit && actual.blocks != 1U) fail_field(p->name, "chained prefix");
+		} else {
+			/* A zero return would let the caller hide a refused prefix. */
+			uint64 done = jit_execute_block(&virtual_cpu, core, 0, cut, &test_clock);
+			capture(&actual, core, done, 0U, 0U, 0U, 0U, 0U);
+		}
+		compare_arch_without_decode_cache(p->name, &reference[0], &actual);
+		if (riscv_decode_lookup(core, OTHER_CODE)->block_length != MAX_INSNS)
+			fail_field(p->name, "cached block length");
+		if (rest) {
+			one_supply(core, rest, &actual);
+			compare_arch_without_decode_cache(p->name, &reference[1], &actual);
+		}
+	}
+}
+
+static void budget_cases(void)
+{
+	Plan p = basic("budget", 0U, 0U, 0U, 5U, PATH_ANY);
+	char name[80];
+	p.name = name;
+	p.pc = OTHER_CODE;
+	p.count = MAX_INSNS;
+	for (uint32 i = 0U; i < MAX_INSNS; i++) {
+		p.insn[i] = i_insn(1, 5U, 0U, 5U, 0x13U);
+	}
+	for (uint32 linked = 0U; linked <= 1U; linked++) {
+		for (uint32 cut = 1U; cut <= MAX_INSNS; cut++) {
+			snprintf(name, sizeof(name), "budget/%s/%u", linked ? "linked" : "single", cut);
+			check_cut(&p, cut, linked);
+		}
+		for (uint32 cut = 1U; cut < MAX_INSNS; cut++) {
+			for (uint32 i = cut - 1U; i <= cut; i++) {
+				const char *side = i < cut ? "before" : "after";
+				uint32 original = p.insn[i];
+				snprintf(name, sizeof(name), "budget/trap/%s/%u/%u", side, linked, cut);
+				p.insn[i] = i_insn(0, 10U, 2U, 7U, 0x03U);
+				p.x[10] = RAM_SIZE;
+				check_cut(&p, cut, linked);
+				snprintf(name, sizeof(name), "budget/branch/%s/%u/%u", side, linked, cut);
+				p.insn[i] = b_insn(8, 0U, 12U, 0U);
+				check_cut(&p, cut, linked);
+				snprintf(name, sizeof(name), "budget/device/%s/%u/%u", side, linked, cut);
+				p.insn[i] = s_insn(0, 11U, 10U, 2U);
+				p.x[10] = TEST_DEVICE;
+				p.x[11] = 0x12345678U;
+				check_cut(&p, cut, linked);
+				snprintf(name, sizeof(name), "budget/code/%s/%u/%u", side, linked, cut);
+				p.x[10] = plan_pc(&p, MAX_INSNS - 1U);
+				p.x[11] = i_insn(7, 9U, 0U, 9U, 0x13U);
+				check_cut(&p, cut, linked);
+				p.insn[i] = original;
+			}
+		}
+		snprintf(name, sizeof(name), "budget/SYSTEM/%u", linked);
+#if CPU_CONFIG_ESP32C3
+		p.insn[MAX_INSNS - 1U] = i_insn(0x7e2, 0U, 2U, 8U, 0x73U);
+#elif CPU_CONFIG_XLEN == 32
+		p.insn[MAX_INSNS - 1U] = i_insn(0x320, 0U, 1U, 8U, 0x73U);
+#else
+		p.insn[MAX_INSNS - 1U] = i_insn(0xb00, 0U, 2U, 8U, 0x73U);
+#endif
+		check_cut(&p, MAX_INSNS - 1U, linked);
+		p.insn[MAX_INSNS - 1U] = p.insn[0];
+	}
+}
+
 /* Warm both links, then start from the same counter values as the single block. */
 static void run_counter(const Plan *p, std_bool linked, std_bool enabled, Result *out)
 {
@@ -1304,6 +1453,9 @@ static void rv32_memory_lifetime(void)
 			riscv_decode_cache_clear(core);
 			riscv_jit_test_set_enabled(TRUE);
 		}
+		if (step < 2U && (core->pmp_read_page.valid || core->pmp_write_page.valid)) {
+			fail_field(p.name, "PMP pages after reset or restore");
+		}
 		decode_plan(core, &p);
 	}
 }
@@ -1445,6 +1597,7 @@ int main(void)
 	athrill_idle_spin_halt_init();
 	cpu_init();
 	alu_cases(); shift_logic_cases(); branch_cases(); jump_cases(); chaining_cases(); counter_cases();
+	budget_cases();
 #if CPU_CONFIG_XLEN == 32
 	indirect_wrap_case();
 #endif

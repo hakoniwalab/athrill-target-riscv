@@ -215,7 +215,7 @@ if(BUILD_TESTING)
   if(ATHRILL_ENABLE_MULTI_INSTANCE)
     set(RISCV_MACHINE_STUB test/common/machine_stub.c)
   endif()
-  add_executable(athrill-pmp-test test/pmp_test.c src/cpu/mpu/pmp.c)
+  add_executable(athrill-pmp-test test/pmp_test.c src/cpu/mpu/pmp.c ${RISCV_CSR_SOURCES})
   target_include_directories(athrill-pmp-test PRIVATE src/cpu src/cpu/config src/cpu/mpu)
   riscv_target(athrill-pmp-test)
   add_test(NAME athrill-pmp COMMAND athrill-pmp-test)
@@ -480,6 +480,12 @@ if(BUILD_TESTING)
           "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/run.py" $<TARGET_FILE:athrill3>
           "${_snapshot_elf}" "${_snapshot_dtb}" ${skip})
         set_tests_properties(snapshot-esp32c3-skip-${skip} PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+        if(ATHRILL_ENABLE_JIT)
+          add_test(NAME snapshot-esp32c3-jit-skip-${skip} COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/run.py" $<TARGET_FILE:athrill3>
+            "${_snapshot_elf}" "${_snapshot_dtb}" ${skip} --jit)
+          set_tests_properties(snapshot-esp32c3-jit-skip-${skip} PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+        endif()
       endforeach()
     endif()
     # The files of firmware-esp32c3-atomvm
@@ -490,6 +496,13 @@ if(BUILD_TESTING)
           "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb"
           "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin" "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" ${skip})
         set_tests_properties(snapshot-esp32c3-atomvm-skip-${skip} PROPERTIES TIMEOUT 300)
+        if(ATHRILL_ENABLE_JIT)
+          add_test(NAME snapshot-esp32c3-atomvm-jit-skip-${skip} COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/atomvm.py" $<TARGET_FILE:athrill3>
+            "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb"
+            "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin" "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" ${skip} --jit)
+          set_tests_properties(snapshot-esp32c3-atomvm-jit-skip-${skip} PROPERTIES TIMEOUT 300)
+        endif()
       endforeach()
     endif()
     if(RISCV_ESP32C3)

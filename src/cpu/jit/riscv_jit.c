@@ -11,7 +11,7 @@
  *     a native instruction only counts, its pc and clock are written later;
  *   - after a called instruction that is not the last one, the block ends
  *     when the pc is off the next entry, on an access fault or when a device
- *     was accessed (as execute_block() does);
+ *     was accessed or decoded code changed (as execute_block() does);
  *   - the idle-function check runs before the instruction at the idle pc
  *     (idle_ready() is FALSE at any other pc);
  *   - x0 stays 0: a native instruction with rd 0 does nothing, a called one
@@ -430,12 +430,15 @@ static int riscv_jit_call_insn(void *core_v, void *ctx_v, const void *arg)
 {
 	TargetCoreType *core = (TargetCoreType *)core_v;
 	const RiscvDecodedInsn *entry = (const RiscvDecodedInsn *)arg;
+	RiscvDecodePage *page = riscv_decode_page(core, entry->pc);
+	uint32 generation = page->generation;
 
 	riscv_jit_execute(core, ctx_v, entry);
 	if (core->reg.pc != (RiscvReg)(entry->pc + entry->length)) {
 		return 1;
 	}
-	if (core->access_fault || riscv_device_accessed) {
+	/* A store can invalidate code ahead of us in this block. */
+	if (core->access_fault || riscv_device_accessed || page->generation != generation) {
 		return 1;
 	}
 	return 0;
@@ -1244,10 +1247,10 @@ uint64 jit_execute_block(CpuType *cpu, TargetCoreType *core, CoreIdType id, uint
 		(void)build_block(core, page, entry);
 	}
 	length = entry->block_length;
-	if ((length == 0U) || (length > budget)) {
+	if (length == 0U) {
 		return 0U;
 	}
-	if (length < jit->min_length) {
+	if ((length > budget) || (length < jit->min_length)) {
 		return execute_block(cpu, core, id, budget, clock);
 	}
 	generation = ((uint64)page->generation << 8) | (uint64)entry->block_length;

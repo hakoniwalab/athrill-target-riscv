@@ -180,6 +180,10 @@ void riscv_core_loaded(TargetCoreType *core)
 	riscv_decode_cache_clear(core);
 	memset(&core->memory_window, 0, sizeof(core->memory_window));
 	memset(&core->pmp_table, 0, sizeof(core->pmp_table));
+#if CPU_CONFIG_XLEN == 32
+	core->pmp_read_page.valid = FALSE;
+	core->pmp_write_page.valid = FALSE;
+#endif
 	core->pmp_epoch = 0U;
 #if defined(ATHRILL_ENABLE_JIT) && CPU_CONFIG_XLEN == 32
 	riscv_jit_memory_clear(core);

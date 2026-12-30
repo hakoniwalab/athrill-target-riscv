@@ -148,9 +148,14 @@ state and end clock with one instruction per batch and counts device ticks.
 
 ## Faster: a block JIT
 
-An optional JIT translates each block of the firmware into host code once, with
-[sljit](https://github.com/zherczeg/sljit), and chains the blocks. Integer arithmetic, branches and jumps
-run as host code. RV64 Erbium also runs integer and single-precision loads and stores directly.
+The optional JIT works on RV32, ESP32-C3 and RV64, including runs with several machines.
+Each machine translates a block with [sljit](https://github.com/zherczeg/sljit) the first time
+it runs the whole block and chains blocks together. When only part of a block fits the
+remaining clocks, the interpreter runs that prefix. ESP32-C3 [snapshots](docs/snapshot.md)
+work with the JIT enabled.
+
+Integer arithmetic, logic, shifts, branches and jumps run as host code.
+RV64 Erbium also runs integer and single-precision loads and stores directly.
 On RV32 and ESP32-C3, `lb`, `lbu`, `lh`, `lhu`, `lw`, `sb`, `sh` and `sw` use separate
 64-entry read and write tables for 4 KiB pages of RAM and ROM. A hit runs without a C call.
 The interpreter handles misses, devices, loads to x0, stores that may touch decoded code and
@@ -168,9 +173,9 @@ Both runs print the same console bytes and retire the same 1,493,367,748 instruc
 (`athrill-jit-diff`) runs the interpreter and the JIT on the same state and compares the whole hart, the clock and
 memory after every call.
 
-The JIT is off by default. It needs the [sljit](https://github.com/zherczeg/sljit) checkout next to `athrill`
-(commit `23d64b7`), the CMake option `-DATHRILL_ENABLE_JIT=ON` and, in the device configuration,
-`DEVICE_CONFIG_RISCV_JIT 1`. It is an experiment, so far tested on Apple Silicon only.
+The JIT is off by default. Put the [sljit](https://github.com/zherczeg/sljit) checkout next to `athrill`
+(commit `23d64b7`), build with `-DATHRILL_ENABLE_JIT=ON` and set `DEVICE_CONFIG_RISCV_JIT 1`
+in each machine's device configuration where you want it enabled.
 
 ## Debugging with GDB or LLDB
 

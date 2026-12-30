@@ -5,6 +5,12 @@ The ESP32-C3 can save a machine at a shared time boundary and resume it with
 `RISCV_XLEN=32` and `RISCV_ESP32C3=ON`. Use the same program, board, memory
 map, settings and `--max-delay-usec` for both runs. The format can change.
 
+For snapshots with the JIT, also build with `-DATHRILL_ENABLE_JIT=ON` and set
+`DEVICE_CONFIG_RISCV_JIT 1` in the machine's device configuration. The host
+records this setting in `snapshot.json` under `must_match` and refuses a restore
+if you add, remove or change it. At the same clock, the saved state files are
+byte-identical with and without the JIT. The manifest differs by the setting.
+
 ## AtomVM
 
 With the ROM and the flash image of the [README](../README.md#running-an-esp-idf-or-atomvm-image), save while
@@ -33,6 +39,9 @@ ctest --test-dir "$build" -R 'state-fields|snapshot-esp32c3' --output-on-failure
 ```
 
 `test/prebuilt/build.sh` builds the guest and the board again. The tests compare every file after each restore.
+The `snapshot-esp32c3-jit-skip-0` and `-1` tests include a save inside the checksum loop
+after the guest overwrites code in SRAM. They and `snapshot-esp32c3-atomvm-jit-skip-0`
+and `-1` also compare saves at the same clocks with the JIT on and off.
 
 To try one pair of saves, use fresh directory names.
 
@@ -58,7 +67,8 @@ recomputes the pending interrupt without waking the hart. Athrill saves the
 clock, memory, console and board models.
 
 x0 is always zero. Decode pages, memory windows, PMP caches and instruction
-scratch are rebuilt or cleared. Saving clears the memory window and lookup
+scratch are rebuilt or cleared. After restore the JIT starts with empty page
+tables and translates blocks again from the restored code. Saving clears the memory window and lookup
 hints so both runs start their next access the same way.
 
 RV64 and plain RV32 map a PLIC, which still lacks snapshot support. Saves
