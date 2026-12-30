@@ -30,6 +30,7 @@ def output(log, jit):
     if jit:
         if len(reports) != 1 or not re.match(rb"INFO: JIT blocks run=[1-9][0-9]* ", reports[0]):
             raise SystemExit(f"Expected executed JIT blocks in {log}.diag: {reports!r}")
+        print(reports[0].decode())
     elif reports:
         raise SystemExit(f"Unexpected JIT report in {log}.diag: {reports!r}")
     return log.read_bytes(), final[0]
@@ -51,7 +52,7 @@ def main():
         path = Path(directory)
         a, b = path / "a.log", path / "b.log"
         jit_config = path / "jit.txt"
-        if jit_a:
+        if jit_a or mode == "pair-jit":
             jit_config.write_text(Path(config).read_text() + "\nDEVICE_CONFIG_RISCV_JIT 1\n")
         config_a = jit_config if jit_a else config
         config_b = jit_config if jit_b else config
@@ -63,6 +64,19 @@ def main():
         consoles = expected_a[0], expected_b[0]
         if consoles[0] == consoles[1] or any(b"SELFTEST PASS" not in log for log in consoles):
             raise SystemExit(f"Unexpected solo output {consoles!r}")
+        if mode == "pair-jit":
+            for jit, settings in ((False, config), (True, jit_config)):
+                run([runner, "repeat", memory_a, settings, elf_a, a,
+                     memory_b, settings, elf_b, b, "1"])
+                pair = [path / "a.log0", path / "b.log0"]
+                for log, expected in zip(pair, (expected_a, expected_b)):
+                    compare(log, jit, expected)
+                clocks = [Path(f"{log}.clock").read_text() for log in pair]
+                if not jit:
+                    reference = clocks
+                elif clocks != reference:
+                    raise SystemExit(f"Machine clocks differ: {reference} and {clocks}")
+            return
         if mode == "pair":
             run([athrill, *first, *second])
             compare(a, jit_a, expected_a)

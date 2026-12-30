@@ -139,6 +139,14 @@ static uint32 j_insn(sint32 imm, uint32 rd)
 }
 
 enum Path { PATH_ANY, PATH_NATIVE, PATH_C };
+#define MEMORY_PATH (CPU_CONFIG_ERBIUM_COMPAT ? PATH_NATIVE : PATH_C)
+#if CPU_CONFIG_XLEN == 64
+#define WIDE_ACCESS 3U
+#define SHIFT_VALUE 0x800000007fffffffULL
+#else
+#define WIDE_ACCESS 2U
+#define SHIFT_VALUE 0x80000001U
+#endif
 typedef struct {
 	const char *name;
 	uint64 pc;
@@ -146,11 +154,14 @@ typedef struct {
 	uint8 length[MAX_INSNS];
 	uint32 count;
 	uint64 budget;
-	uint64 x[32];
+	RiscvReg x[32];
 	RiscvPrivilege privilege;
 	uint64 pmpcfg;
 	uint64 pmpaddr;
 	uint64 pmp_epoch;
+#if CPU_CONFIG_XLEN == 64
+	RiscvReg mstatus;
+#endif
 	enum Path path;
 	uint32 min_native;
 	uint32 expected_done;
@@ -214,7 +225,10 @@ static void decode_one(TargetCoreType *core, uint64 pc, uint8 length)
 {
 	RiscvDecodedInsn *e = riscv_decode_slot(core, pc);
 	uint32 raw = 0U, expanded;
-	memcpy(&raw, &memory[pc], length);
+	/* The last RV32 page can be backed by the same buffer as low RAM. */
+	uint8 *code = &memory[pc % RAM_SIZE];
+
+	memcpy(&raw, code, length);
 	expanded = raw;
 	if ((length == 2U) && !riscv_expand_compressed((uint16)raw, &expanded)) {
 		fprintf(stderr, "FAIL %s: cannot expand compressed %04x at 0x%" PRIx64 "\n", active_case, raw, pc);
@@ -224,7 +238,7 @@ static void decode_one(TargetCoreType *core, uint64 pc, uint8 length)
 		fprintf(stderr, "FAIL %s: cannot decode %08x at 0x%" PRIx64 "\n", active_case, raw, pc);
 		exit(2);
 	}
-	e->code = &memory[pc]; e->raw = raw; e->pmp_epoch = core->pmp_epoch; e->privilege = core->reg.privilege;
+	e->code = code; e->raw = raw; e->pmp_epoch = core->pmp_epoch; e->privilege = core->reg.privilege;
 }
 static void decode_plan(TargetCoreType *core, const Plan *p)
 {
@@ -237,7 +251,7 @@ static void init_core(TargetCoreType *core, const Plan *p)
 	uint32 i;
 
 	memcpy(memory, initial_memory, RAM_SIZE);
-	for (i = 0U; i < p->count; i++) memcpy(&memory[plan_pc(p, i)], &p->insn[i], plan_length(p, i));
+	for (i = 0U; i < p->count; i++) memcpy(&memory[plan_pc(p, i) % RAM_SIZE], &p->insn[i], plan_length(p, i));
 	if (p->scenario == 2U) put32(OTHER_CODE, i_insn(1, 5, 0, 5, 0x13U));
 	cpu_reset(0);
 	virtual_cpu.cores[0].elaps = 0U;
@@ -247,6 +261,9 @@ static void init_core(TargetCoreType *core, const Plan *p)
 	core->reg.x[0] = 0U;
 	core->reg.privilege = p->privilege;
 	core->reg.csr.mtvec = 0x300U;
+#if CPU_CONFIG_XLEN == 64
+	core->reg.csr.mstatus |= p->mstatus;
+#endif
 	core->reg.csr.pmpcfg[0] = p->pmpcfg;
 	core->reg.csr.pmpaddr[0] = p->pmpaddr;
 	core->pmp_epoch = p->pmp_epoch;
@@ -398,16 +415,7 @@ static void run_pair(const Plan *p)
 	Result a = run(p, FALSE);
 	Result b = run(p, TRUE);
 	unsigned before = failures;
-	if (memcmp(&a.reg, &b.reg, sizeof(a.reg)) != 0) fail_field(p->name, "core->reg");
-	if (a.cycle != b.cycle) fail_field(p->name, "internal_cycle");
-	if (a.instret != b.instret) fail_field(p->name, "internal_instret");
-	if (a.clock != b.clock) fail_field(p->name, "clock");
-	if (a.done != b.done) fail_field(p->name, "returned count");
-	if (a.access_fault != b.access_fault) fail_field(p->name, "access_fault");
-	if (a.halt != b.halt) fail_field(p->name, "halt state");
-	if (a.elaps != b.elaps) fail_field(p->name, "elapsed clocks");
-	if (memcmp(a.ram, b.ram, RAM_SIZE) != 0) fail_field(p->name, "guest memory");
-	if (a.decode_hash != b.decode_hash) fail_field(p->name, "decode cache");
+	compare_arch(p->name, &a, &b);
 	if ((p->expected_done != 0U) && (b.done != p->expected_done)) fail_field(p->name, "expected block length");
 	if ((p->path != PATH_ANY) && (b.blocks == 0U)) fail_field(p->name, "JIT block counter");
 	if ((p->path == PATH_NATIVE) && ((b.native < p->min_native) || (b.runtime_calls != 0U)))
@@ -439,11 +447,22 @@ static Plan basic(const char *name, uint32 instruction, uint64 a, uint64 b, uint
 
 static void alu_cases(void)
 {
-	static const uint64 values[] = {0U, 1U, UINT64_MAX, 0x8000000000000000ULL, 0x80000000U, 0x7fffffffU};
+	static const RiscvReg values[] = {0U, 1U, (RiscvReg)-1, RISCV_XLEN_MIN,
+#if CPU_CONFIG_XLEN == 64
+		0x80000000U, 0x7fffffffU
+#else
+		RISCV_XLEN_MIN - 1U
+#endif
+	};
+	static const RiscvReg edges[] = {0U, 1U, (RiscvReg)-1, RISCV_XLEN_MIN, RISCV_XLEN_MIN - 1U};
 	struct Op { const char *name; uint32 f7, f3, op; } ops[] = {
 		{"add",0,0,0x33},{"sub",0x20,0,0x33},{"mul",1,0,0x33},
 		{"div",1,4,0x33},{"divu",1,5,0x33},{"rem",1,6,0x33},{"remu",1,7,0x33},
+#if CPU_CONFIG_XLEN == 64
 		{"addw",0,0,0x3b},{"subw",0x20,0,0x3b},
+#else
+		{"mulh",1,1,0x33},{"mulhsu",1,2,0x33},{"mulhu",1,3,0x33},
+#endif
 		{"and",0,7,0x33},{"or",0,6,0x33},{"xor",0,4,0x33}
 	};
 	uint32 i, j, rd_modes[] = {6U, 0U, 5U};
@@ -458,14 +477,30 @@ static void alu_cases(void)
 			run_pair(&p);
 		}
 	}
+	/* Exercise all pairs, including a divisor of zero and rd = rs2. */
+	for (i = 0U; i < 8U; i++) {
+		enum Path path = (CPU_CONFIG_XLEN == 64 && i >= 1U && i <= 3U) ? PATH_C : PATH_NATIVE;
+		for (j = 0U; j < sizeof(edges)/sizeof(edges[0]); j++) {
+			uint32 k;
+			for (k = 0U; k < sizeof(edges)/sizeof(edges[0]); k++) {
+				char name[64];
+				Plan p;
+				snprintf(name, sizeof(name), "M/f3-%u/pair-%u-%u", i, j, k);
+				p = basic(name, r_insn(1, 7, 5, i, 7, 0x33), edges[j], edges[k], 7, path);
+				run_pair(&p);
+			}
+		}
+	}
 	/* Immediate and specialised native forms. */
 	for (j = 0; j < sizeof(values)/sizeof(values[0]); j++) {
 		Plan p;
 		char name[64];
 		snprintf(name, sizeof(name), "alu/addi/boundary-%u", j);
 		p = basic(name, i_insn((j & 1U) ? -1 : 1, 5, 0, 5, 0x13U), values[j], 0, 5, PATH_NATIVE); run_pair(&p);
+#if CPU_CONFIG_XLEN == 64
 		snprintf(name, sizeof(name), "alu/addiw/boundary-%u", j);
 		p = basic(name, i_insn((j & 1U) ? -1 : 1, 5, 0, 5, 0x1bU), values[j], 0, 5, PATH_NATIVE); run_pair(&p);
+#endif
 		snprintf(name, sizeof(name), "alu/li/boundary-%u", j);
 		p = basic(name, i_insn(-1, 0, 0, 6, 0x13U), values[j], 0, 6, PATH_NATIVE); run_pair(&p);
 		snprintf(name, sizeof(name), "alu/mv/boundary-%u", j);
@@ -473,14 +508,20 @@ static void alu_cases(void)
 	}
 	{
 		Plan p;
-		p = basic("alu/div/minus-one-overflow", r_insn(1,7,5,4,6,0x33), 0x8000000000000000ULL, UINT64_MAX, 6, PATH_NATIVE); run_pair(&p);
-		p = basic("alu/divu/minus-one", r_insn(1,7,5,5,6,0x33), 0x8000000000000000ULL, UINT64_MAX, 6, PATH_NATIVE); run_pair(&p);
-		p = basic("alu/rem/minus-one-overflow", r_insn(1,7,5,6,6,0x33), 0x8000000000000000ULL, UINT64_MAX, 6, PATH_NATIVE); run_pair(&p);
-		p = basic("alu/remu/minus-one", r_insn(1,7,5,7,6,0x33), 0x8000000000000000ULL, UINT64_MAX, 6, PATH_NATIVE); run_pair(&p);
+		p = basic("alu/div/minus-one-overflow", r_insn(1,7,5,4,6,0x33), RISCV_XLEN_MIN, UINT64_MAX, 6, PATH_NATIVE); run_pair(&p);
+		p = basic("alu/divu/minus-one", r_insn(1,7,5,5,6,0x33), RISCV_XLEN_MIN, UINT64_MAX, 6, PATH_NATIVE); run_pair(&p);
+		p = basic("alu/rem/minus-one-overflow", r_insn(1,7,5,6,6,0x33), RISCV_XLEN_MIN, UINT64_MAX, 6, PATH_NATIVE); run_pair(&p);
+		p = basic("alu/remu/minus-one", r_insn(1,7,5,7,6,0x33), RISCV_XLEN_MIN, UINT64_MAX, 6, PATH_NATIVE); run_pair(&p);
 		p = basic("alu/lui", u_insn(0x80000000U, 6, 0x37U), 0, 0, 6, PATH_NATIVE); run_pair(&p);
+#if CPU_CONFIG_XLEN == 32
+		p = basic("alu/auipc/wrap", u_insn(0xfffff000U, 6, 0x17U), 0, 0, 6, PATH_NATIVE);
+		p.pc = 0x1000U;
+		run_pair(&p);
+#endif
 		p = basic("alu/auipc", u_insn(0x7ffff000U, 6, 0x17U), 0, 0, 6, PATH_NATIVE); run_pair(&p);
 		p = basic("alu/discard", i_insn(1, 5, 0, 0, 0x13U), UINT64_MAX, 0, 0, PATH_NATIVE); run_pair(&p);
 	}
+#if CPU_CONFIG_XLEN == 64
 	/* W M operations are differential coverage; this implementation calls them. */
 	{
 		struct Op wm[] = {{"mulw",1,0,0x3b},{"divw",1,4,0x3b},{"divuw",1,5,0x3b},{"remw",1,6,0x3b},{"remuw",1,7,0x3b}};
@@ -489,6 +530,7 @@ static void alu_cases(void)
 			run_pair(&p);
 		}
 	}
+#endif
 }
 
 static void shift_logic_cases(void)
@@ -496,36 +538,40 @@ static void shift_logic_cases(void)
 	static const uint32 counts[] = {0,31,32,63,64,95,127,255};
 	struct Shift { const char *name; uint32 f7, f3, op; std_bool word; } s[] = {
 		{"sll",0,1,0x33,FALSE},{"srl",0,5,0x33,FALSE},{"sra",0x20,5,0x33,FALSE},
+#if CPU_CONFIG_XLEN == 64
 		{"sllw",0,1,0x3b,TRUE},{"srlw",0,5,0x3b,TRUE},{"sraw",0x20,5,0x3b,TRUE}
+#endif
 	};
 	uint32 i,j;
 	for (i=0;i<sizeof(s)/sizeof(s[0]);i++) for (j=0;j<sizeof(counts)/sizeof(counts[0]);j++) {
 		char name[64]; Plan p;
 		snprintf(name,sizeof(name),"shift/%s/%u",s[i].name,counts[j]);
-		p=basic(name,r_insn(s[i].f7,7,5,s[i].f3,5,s[i].op),0x800000007fffffffULL,counts[j],5,PATH_NATIVE); run_pair(&p);
+		p=basic(name,r_insn(s[i].f7,7,5,s[i].f3,5,s[i].op),SHIFT_VALUE,counts[j],5,PATH_NATIVE); run_pair(&p);
 		snprintf(name,sizeof(name),"shift/%s/%u/x0",s[i].name,counts[j]);
-		p=basic(name,r_insn(s[i].f7,7,5,s[i].f3,0,s[i].op),0x800000007fffffffULL,counts[j],0,PATH_NATIVE); run_pair(&p);
+		p=basic(name,r_insn(s[i].f7,7,5,s[i].f3,0,s[i].op),SHIFT_VALUE,counts[j],0,PATH_NATIVE); run_pair(&p);
 	}
-	for (j=0;j<4;j++) {
+	for (j=0;j<(CPU_CONFIG_XLEN == 64 ? 4U : 2U);j++) {
 		uint32 c=counts[j]; char name[64]; Plan p;
-		snprintf(name,sizeof(name),"shift/slli/%u",c); p=basic(name,i_insn((sint32)c,5,1,6,0x13),0x800000007fffffffULL,0,6,PATH_NATIVE); run_pair(&p);
-		snprintf(name,sizeof(name),"shift/slli/%u/x0",c); p=basic(name,i_insn((sint32)c,5,1,0,0x13),0x800000007fffffffULL,0,0,PATH_NATIVE); run_pair(&p);
-		snprintf(name,sizeof(name),"shift/srli/%u",c); p=basic(name,i_insn((sint32)c,5,5,6,0x13),0x800000007fffffffULL,0,6,PATH_NATIVE); run_pair(&p);
-		snprintf(name,sizeof(name),"shift/srli/%u/x0",c); p=basic(name,i_insn((sint32)c,5,5,0,0x13),0x800000007fffffffULL,0,0,PATH_NATIVE); run_pair(&p);
-		snprintf(name,sizeof(name),"shift/srai/%u",c); p=basic(name,i_insn((sint32)(c|0x400),5,5,6,0x13),0x800000007fffffffULL,0,6,PATH_NATIVE); run_pair(&p);
-		snprintf(name,sizeof(name),"shift/srai/%u/x0",c); p=basic(name,i_insn((sint32)(c|0x400),5,5,0,0x13),0x800000007fffffffULL,0,0,PATH_NATIVE); run_pair(&p);
+		snprintf(name,sizeof(name),"shift/slli/%u",c); p=basic(name,i_insn((sint32)c,5,1,6,0x13),SHIFT_VALUE,0,6,PATH_NATIVE); run_pair(&p);
+		snprintf(name,sizeof(name),"shift/slli/%u/x0",c); p=basic(name,i_insn((sint32)c,5,1,0,0x13),SHIFT_VALUE,0,0,PATH_NATIVE); run_pair(&p);
+		snprintf(name,sizeof(name),"shift/srli/%u",c); p=basic(name,i_insn((sint32)c,5,5,6,0x13),SHIFT_VALUE,0,6,PATH_NATIVE); run_pair(&p);
+		snprintf(name,sizeof(name),"shift/srli/%u/x0",c); p=basic(name,i_insn((sint32)c,5,5,0,0x13),SHIFT_VALUE,0,0,PATH_NATIVE); run_pair(&p);
+		snprintf(name,sizeof(name),"shift/srai/%u",c); p=basic(name,i_insn((sint32)(c|0x400),5,5,6,0x13),SHIFT_VALUE,0,6,PATH_NATIVE); run_pair(&p);
+		snprintf(name,sizeof(name),"shift/srai/%u/x0",c); p=basic(name,i_insn((sint32)(c|0x400),5,5,0,0x13),SHIFT_VALUE,0,0,PATH_NATIVE); run_pair(&p);
+#if CPU_CONFIG_XLEN == 64
 		if(c<32){
-			snprintf(name,sizeof(name),"shift/slliw/%u",c); p=basic(name,i_insn((sint32)c,5,1,6,0x1b),0x800000007fffffffULL,0,6,PATH_NATIVE); run_pair(&p);
-			snprintf(name,sizeof(name),"shift/slliw/%u/x0",c); p=basic(name,i_insn((sint32)c,5,1,0,0x1b),0x800000007fffffffULL,0,0,PATH_NATIVE); run_pair(&p);
-			snprintf(name,sizeof(name),"shift/srliw/%u",c); p=basic(name,i_insn((sint32)c,5,5,6,0x1b),0x800000007fffffffULL,0,6,PATH_NATIVE); run_pair(&p);
-			snprintf(name,sizeof(name),"shift/srliw/%u/x0",c); p=basic(name,i_insn((sint32)c,5,5,0,0x1b),0x800000007fffffffULL,0,0,PATH_NATIVE); run_pair(&p);
-			snprintf(name,sizeof(name),"shift/sraiw/%u",c); p=basic(name,i_insn((sint32)(c|0x400),5,5,6,0x1b),0x800000007fffffffULL,0,6,PATH_NATIVE); run_pair(&p);
-			snprintf(name,sizeof(name),"shift/sraiw/%u/x0",c); p=basic(name,i_insn((sint32)(c|0x400),5,5,0,0x1b),0x800000007fffffffULL,0,0,PATH_NATIVE); run_pair(&p);
+			snprintf(name,sizeof(name),"shift/slliw/%u",c); p=basic(name,i_insn((sint32)c,5,1,6,0x1b),SHIFT_VALUE,0,6,PATH_NATIVE); run_pair(&p);
+			snprintf(name,sizeof(name),"shift/slliw/%u/x0",c); p=basic(name,i_insn((sint32)c,5,1,0,0x1b),SHIFT_VALUE,0,0,PATH_NATIVE); run_pair(&p);
+			snprintf(name,sizeof(name),"shift/srliw/%u",c); p=basic(name,i_insn((sint32)c,5,5,6,0x1b),SHIFT_VALUE,0,6,PATH_NATIVE); run_pair(&p);
+			snprintf(name,sizeof(name),"shift/srliw/%u/x0",c); p=basic(name,i_insn((sint32)c,5,5,0,0x1b),SHIFT_VALUE,0,0,PATH_NATIVE); run_pair(&p);
+			snprintf(name,sizeof(name),"shift/sraiw/%u",c); p=basic(name,i_insn((sint32)(c|0x400),5,5,6,0x1b),SHIFT_VALUE,0,6,PATH_NATIVE); run_pair(&p);
+			snprintf(name,sizeof(name),"shift/sraiw/%u/x0",c); p=basic(name,i_insn((sint32)(c|0x400),5,5,0,0x1b),SHIFT_VALUE,0,0,PATH_NATIVE); run_pair(&p);
 		}
+#endif
 	}
 	{
 		struct L {const char *n;uint32 f;} l[]={{"andi",7},{"ori",6},{"xori",4}};
-		for(i=0;i<3;i++){char name[32];Plan p;snprintf(name,sizeof(name),"logic/%s",l[i].n);p=basic(name,i_insn(-1,5,l[i].f,5,0x13),0x800000007fffffffULL,0,5,PATH_NATIVE);run_pair(&p);snprintf(name,sizeof(name),"logic/%s/x0",l[i].n);p=basic(name,i_insn(-1,5,l[i].f,0,0x13),0x800000007fffffffULL,0,0,PATH_NATIVE);run_pair(&p);}
+		for(i=0;i<3;i++){char name[32];Plan p;snprintf(name,sizeof(name),"logic/%s",l[i].n);p=basic(name,i_insn(-1,5,l[i].f,5,0x13),SHIFT_VALUE,0,5,PATH_NATIVE);run_pair(&p);snprintf(name,sizeof(name),"logic/%s/x0",l[i].n);p=basic(name,i_insn(-1,5,l[i].f,0,0x13),SHIFT_VALUE,0,0,PATH_NATIVE);run_pair(&p);}
 	}
 }
 
@@ -542,10 +588,10 @@ static void branch_last_case(const char *name, uint32 f3, uint32 rs1, uint32 rs2
 static void branch_cases(void)
 {
 	struct Branch { const char *name; uint32 f3; uint64 ta, tb, fa, fb; } branches[] = {
-		{"beq", 0U, 0x8000000000000000ULL, 0x8000000000000000ULL, 0U, UINT64_MAX},
-		{"bne", 1U, 0U, UINT64_MAX, 0x7fffffffffffffffULL, 0x7fffffffffffffffULL},
-		{"blt", 4U, 0x8000000000000000ULL, 0x7fffffffffffffffULL, 0x7fffffffffffffffULL, 0x8000000000000000ULL},
-		{"bge", 5U, 0x7fffffffffffffffULL, 0x8000000000000000ULL, 0x8000000000000000ULL, 0x7fffffffffffffffULL},
+		{"beq", 0U, RISCV_XLEN_MIN, RISCV_XLEN_MIN, 0U, UINT64_MAX},
+		{"bne", 1U, 0U, UINT64_MAX, (RISCV_XLEN_MIN - 1U), (RISCV_XLEN_MIN - 1U)},
+		{"blt", 4U, RISCV_XLEN_MIN, (RISCV_XLEN_MIN - 1U), (RISCV_XLEN_MIN - 1U), RISCV_XLEN_MIN},
+		{"bge", 5U, (RISCV_XLEN_MIN - 1U), RISCV_XLEN_MIN, RISCV_XLEN_MIN, (RISCV_XLEN_MIN - 1U)},
 		{"bltu", 6U, 0U, UINT64_MAX, UINT64_MAX, 0U},
 		{"bgeu", 7U, UINT64_MAX, 0U, 0U, UINT64_MAX}
 	};
@@ -605,7 +651,24 @@ static void jump_cases(void)
 		CODE + 32U, PATH_NATIVE);
 	jump_case("jump/jalr/odd-target-bit-zero-cleared", i_insn(0, 5U, 0U, 1U, 0x67U), 1U, 5U,
 		CODE + 33U, PATH_NATIVE);
+#if CPU_CONFIG_XLEN == 32
+	jump_case("jump/jalr/wrap", i_insn(0x104, 5U, 0U, 5U, 0x67U), 5U, 5U, UINT32_MAX - 3U, PATH_C);
+	jump_case("jump/jalr/high-bit", i_insn(-4, 5U, 0U, 1U, 0x67U), 1U, 5U, 0U, PATH_NATIVE);
+	jump_case("jump/jal/wrap", j_insn(-0x104, 1U), 1U, 5U, 0U, PATH_NATIVE);
+	branch_last_case("branch/wrap", 0U, 5U, 7U, 1U, 1U, -0x104, TRUE, PATH_NATIVE);
+	p = basic("jump/jal/link-wrap", j_insn(8, 1U), 0U, 0U, 1U, PATH_NATIVE);
+	p.pc = UINT32_MAX - 3U;
+	p.count = 1U; p.budget = 1U; p.expected_done = 1U; p.min_native = 1U;
+	run_pair(&p);
+	p.name = "alu/next-pc-wrap";
+	p.insn[0] = u_insn(0x1000U, 5U, 0x17U);
+	run_pair(&p);
+#endif
 	jump_case("jump/jalr/to-self-c-path", i_insn(0, 5U, 0U, 0U, 0x67U), 0U, 5U, CODE, PATH_C);
+
+	virtual_cpu.halt.spin_halt = FALSE;
+	jump_case("jump/jal/spin-disabled", j_insn(0, 0U), 0U, 5U, 0U, PATH_C);
+	virtual_cpu.halt.spin_halt = TRUE;
 
 	p = basic("jump/jal/idle-target-not-chained", j_insn((sint32)(IDLE_PC - CODE), 0U), 0U, 0U, 0U, PATH_NATIVE);
 	p.count = 1U; p.budget = 1U; p.min_native = 1U; p.expected_done = 1U; p.expected_pending = 0;
@@ -675,6 +738,24 @@ static void chaining_cases(void)
 	}
 }
 
+#if CPU_CONFIG_XLEN == 32
+static void indirect_wrap_case(void)
+{
+	static Result interp[5], jit[5];
+	Plan p = basic("chaining/indirect-wrap", i_insn(0x108, 5U, 0U, 1U, 0x67U),
+		UINT32_MAX - 3U, 0U, 1U, PATH_NATIVE);
+	SupplyStep steps[] = {{1U,FALSE,0U}, {1U,FALSE,0U}, {1U,FALSE,0U}, {1U,FALSE,0U}, {8U,FALSE,0U}};
+
+	p.insn[1] = j_insn(-4, 0U);
+	run_supplies(&p, steps, 5U, FALSE, interp);
+	run_supplies(&p, steps, 5U, TRUE, jit);
+	compare_supplies(p.name, interp, jit, 5U);
+	if (jit[4].blocks != 1U || jit[4].done != 8U || jit[4].runtime_calls != 0U) {
+		fail_field(p.name, "indirect chain proof");
+	}
+}
+#endif
+
 static void one_supply(TargetCoreType *core, uint64 budget, Result *out)
 {
 	uint64 b0, n0, c0, rc0, t0, done = 0U;
@@ -683,6 +764,96 @@ static void one_supply(TargetCoreType *core, uint64 budget, Result *out)
 	riscv_jit_test_get_counters(&b0, &n0, &c0, &rc0, &t0, &links, &pending);
 	(void)cpu_supply_clocks(0, budget, &test_clock, &done);
 	capture(out, core, done, b0, n0, c0, rc0, t0);
+}
+
+/* Warm both links, then start from the same counter values as the single block. */
+static void run_counter(const Plan *p, std_bool linked, std_bool enabled, Result *out)
+{
+	TargetCoreType *core = &virtual_cpu.cores[0].core;
+	uint32 i;
+
+	active_case = p->name;
+	init_core(core, p);
+	riscv_jit_test_set_enabled(enabled);
+	riscv_device_accessed = FALSE;
+	test_clock = 7U;
+	if (linked) {
+		for (i = 0U; i < 6U; i++) {
+			if (i == 3U) core->reg.pc = CODE;
+			one_supply(core, 2U, &out[i]);
+		}
+	}
+	core->reg.pc = linked ? CODE : CODE + 16U;
+	core->internal_cycle = 100U;
+	core->internal_instret = 200U;
+#if CPU_CONFIG_ESP32C3
+	core->reg.csr.mpccr = p->x[11];
+	core->reg.csr.mpcer = p->x[12];
+	core->reg.csr.mpcmr = p->x[13];
+#elif CPU_CONFIG_XLEN == 32
+	core->reg.csr.mcountinhibit = p->x[11];
+#endif
+	one_supply(core, linked ? 6U : 2U, &out[6]);
+	one_supply(core, 1U, &out[7]);
+}
+
+static void counter_case(const char *name, uint32 csr, std_bool write, RiscvReg value,
+	RiscvReg initial, uint32 events, uint32 mode)
+{
+	static Result interp[8], jit[8];
+	Plan p = three_block_plan(name, FALSE);
+	uint32 linked;
+
+	p.insn[5] = i_insn(csr, write ? 10U : 0U, write ? 1U : 2U, write ? 0U : 8U, 0x73U);
+	p.insn[6] = i_insn(1, 9, 0, 9, 0x13U);
+	p.count = 7U;
+	p.x[10] = value;
+	p.x[11] = initial;
+	p.x[12] = events;
+	p.x[13] = mode;
+	for (linked = 0U; linked <= 1U; linked++) {
+		char label[80];
+		snprintf(label, sizeof(label), "%s/%s", name, linked ? "linked" : "single");
+		run_counter(&p, linked, FALSE, interp);
+		run_counter(&p, linked, TRUE, jit);
+		if (linked) compare_supplies(label, interp, jit, 6U);
+		compare_arch(label, &interp[6], &jit[6]);
+		compare_arch(label, &interp[7], &jit[7]);
+		if (jit[6].blocks != 1U || jit[6].done != (linked ? 6U : 2U) ||
+			jit[6].runtime_calls != 1U || (linked && jit[6].links < 2U)) {
+			fail_field(label, "SYSTEM block proof");
+		}
+#if CPU_CONFIG_ESP32C3
+		if (mode == 3U && jit[6].reg.csr.mpccr != UINT32_MAX) {
+			fail_field(label, "mpccr saturation");
+		}
+#endif
+		if (interp[6].reg.x[8] != jit[6].reg.x[8]) {
+			fprintf(stderr, "%s: CSR read interpreter=%" PRIu64 " JIT=%" PRIu64 "\n",
+				label, (uint64)interp[6].reg.x[8], (uint64)jit[6].reg.x[8]);
+		}
+	}
+}
+
+static void counter_cases(void)
+{
+	counter_case("csrr mcycle", 0xb00U, FALSE, 0U, 0U, 1U, 1U);
+	counter_case("csrr minstret", 0xb02U, FALSE, 0U, 0U, 1U, 1U);
+	counter_case("csrw mcycle", 0xb00U, TRUE, 42U, 0U, 1U, 1U);
+#if CPU_CONFIG_ESP32C3
+	counter_case("csrr mpccr", 0x7e2U, FALSE, 0U, 10U, 1U, 1U);
+	counter_case("csrw mpccr", 0x7e2U, TRUE, 42U, 10U, 1U, 1U);
+	counter_case("mpcmr on", 0x7e1U, TRUE, 1U, 10U, 1U, 0U);
+	counter_case("mpcmr off", 0x7e1U, TRUE, 0U, 10U, 1U, 1U);
+	counter_case("mpcer on", 0x7e0U, TRUE, 2U, 10U, 0U, 1U);
+	counter_case("mpcer off", 0x7e0U, TRUE, 0U, 10U, 2U, 1U);
+	counter_case("mpccr saturation", 0x7e2U, FALSE, 0U, UINT32_MAX - 1U, 1U, 3U);
+	counter_case("mpccr wrap", 0x7e2U, FALSE, 0U, UINT32_MAX - 1U, 2U, 1U);
+#elif CPU_CONFIG_XLEN == 32
+	counter_case("mcountinhibit set", 0x320U, TRUE, 5U, 0U, 0U, 0U);
+	counter_case("mcountinhibit clear", 0x320U, TRUE, 0U, 5U, 0U, 0U);
+	counter_case("mcountinhibit swap", 0x320U, TRUE, 1U, 4U, 0U, 0U);
+#endif
 }
 
 static Plan two_block_loop(const char *name)
@@ -772,36 +943,56 @@ static void memory_case(const char *name, uint32 instruction, uint64 address, ui
 
 static void memory_cases(void)
 {
-	struct Load {const char*n;uint32 f;uint32 w;} loads[]={{"lb",0,1},{"lh",1,2},{"lw",2,4},{"ld",3,8},{"lbu",4,1},{"lhu",5,2},{"lwu",6,4}};
-	struct Store {const char*n;uint32 f;uint32 w;} stores[]={{"sb",0,1},{"sh",1,2},{"sw",2,4},{"sd",3,8}};
+	struct Load {const char*n;uint32 f;uint32 w;} loads[]={
+		{"lb",0,1},{"lh",1,2},{"lw",2,4},
+#if CPU_CONFIG_XLEN == 64
+		{"ld",3,8},{"lwu",6,4},
+#endif
+		{"lbu",4,1},{"lhu",5,2}
+	};
+	struct Store {const char*n;uint32 f;uint32 w;} stores[]={
+		{"sb",0,1},{"sh",1,2},{"sw",2,4},
+#if CPU_CONFIG_XLEN == 64
+		{"sd",3,8}
+#endif
+	};
 	uint32 i; char name[96];
 	for(i=0;i<sizeof(loads)/sizeof(loads[0]);i++){
-		snprintf(name,sizeof(name),"memory/%s/aligned",loads[i].n); memory_case(name,i_insn(0,10,loads[i].f,6,0x03),DATA+64,0,PATH_NATIVE,0);
-		snprintf(name,sizeof(name),"memory/%s/first",loads[i].n); memory_case(name,i_insn(0,10,loads[i].f,6,0x03),0,0,PATH_NATIVE,0);
-		snprintf(name,sizeof(name),"memory/%s/last-fitting",loads[i].n); memory_case(name,i_insn(0,10,loads[i].f,6,0x03),RAM_SIZE-loads[i].w,0,PATH_NATIVE,0);
-		if(loads[i].w>1){snprintf(name,sizeof(name),"memory/%s/misaligned",loads[i].n);memory_case(name,i_insn(0,10,loads[i].f,6,0x03),DATA+65,0,PATH_NATIVE,0);}
+		snprintf(name,sizeof(name),"memory/%s/aligned",loads[i].n); memory_case(name,i_insn(0,10,loads[i].f,6,0x03),DATA+64,0,MEMORY_PATH,0);
+		snprintf(name,sizeof(name),"memory/%s/first",loads[i].n); memory_case(name,i_insn(0,10,loads[i].f,6,0x03),0,0,MEMORY_PATH,0);
+		snprintf(name,sizeof(name),"memory/%s/last-fitting",loads[i].n); memory_case(name,i_insn(0,10,loads[i].f,6,0x03),RAM_SIZE-loads[i].w,0,MEMORY_PATH,0);
+		if(loads[i].w>1){snprintf(name,sizeof(name),"memory/%s/misaligned",loads[i].n);memory_case(name,i_insn(0,10,loads[i].f,6,0x03),DATA+65,0,MEMORY_PATH,0);}
 		snprintf(name,sizeof(name),"memory/%s/cross-end",loads[i].n); memory_case(name,i_insn(0,10,loads[i].f,6,0x03),RAM_SIZE-loads[i].w+1U,0,PATH_C,0);
 	}
 	for(i=0;i<sizeof(stores)/sizeof(stores[0]);i++){
-		snprintf(name,sizeof(name),"memory/%s/aligned",stores[i].n); memory_case(name,s_insn(0,11,10,stores[i].f),DATA+128,0x8877665544332211ULL,PATH_NATIVE,0);
+		snprintf(name,sizeof(name),"memory/%s/aligned",stores[i].n); memory_case(name,s_insn(0,11,10,stores[i].f),DATA+128,0x8877665544332211ULL,MEMORY_PATH,0);
 		snprintf(name,sizeof(name),"memory/%s/first",stores[i].n); memory_case(name,s_insn(0,11,10,stores[i].f),0,0x8877665544332211ULL,PATH_C,0);
-		snprintf(name,sizeof(name),"memory/%s/last-fitting",stores[i].n); memory_case(name,s_insn(0,11,10,stores[i].f),RAM_SIZE-stores[i].w,0x8877665544332211ULL,PATH_NATIVE,0);
-		if(stores[i].w>1){snprintf(name,sizeof(name),"memory/%s/misaligned",stores[i].n);memory_case(name,s_insn(0,11,10,stores[i].f),DATA+129,0x8877665544332211ULL,PATH_NATIVE,0);}
+		snprintf(name,sizeof(name),"memory/%s/last-fitting",stores[i].n); memory_case(name,s_insn(0,11,10,stores[i].f),RAM_SIZE-stores[i].w,0x8877665544332211ULL,MEMORY_PATH,0);
+		if(stores[i].w>1){snprintf(name,sizeof(name),"memory/%s/misaligned",stores[i].n);memory_case(name,s_insn(0,11,10,stores[i].f),DATA+129,0x8877665544332211ULL,MEMORY_PATH,0);}
 		snprintf(name,sizeof(name),"memory/%s/cross-end",stores[i].n); memory_case(name,s_insn(0,11,10,stores[i].f),RAM_SIZE-stores[i].w+1U,0x8877665544332211ULL,PATH_C,0);
 	}
-	memory_case("memory/load-x0",i_insn(0,10,3,0,0x03),DATA+64,0,PATH_C,0);
-	memory_case("memory/store-x0",s_insn(0,0,10,3),DATA+160,0,PATH_NATIVE,0);
-	memory_case("memory/unmapped-load",i_insn(0,10,3,6,0x03),RAM_SIZE+32U,0,PATH_C,0);
-	memory_case("memory/unmapped-store",s_insn(0,11,10,3),RAM_SIZE+32U,1,PATH_C,0);
+	memory_case("memory/load-x0",i_insn(0,10,WIDE_ACCESS,0,0x03),DATA+64,0,PATH_C,0);
+	memory_case("memory/store-x0",s_insn(0,0,10,WIDE_ACCESS),DATA+160,0,MEMORY_PATH,0);
+	memory_case("memory/unmapped-load",i_insn(0,10,WIDE_ACCESS,6,0x03),RAM_SIZE+32U,0,PATH_C,0);
+	memory_case("memory/unmapped-store",s_insn(0,11,10,WIDE_ACCESS),RAM_SIZE+32U,1,PATH_C,0);
+#if CPU_CONFIG_XLEN == 64
+	{
+		Plan p = basic("memory/flw-fsw", i_insn(0, 10, 2, 0, 0x07U), 0, 0, 0, MEMORY_PATH);
+		p.insn[1] = s_insn(4, 0, 10, 2) | 4U;
+		p.x[10] = DATA;
+		p.mstatus = 1U << 13U;
+		run_pair(&p);
+	}
+#endif
 }
 
 static void pmp_cases(void)
 {
 	Plan p;
 	/* One locked NAPOT entry covers the 16 KiB RAM. */
-	p=basic("pmp/read-forbidden",i_insn(0,10,3,6,0x03),0,0,6,PATH_C);p.x[10]=DATA;p.privilege=RISCV_PRIV_U;p.pmpcfg=0x9eU;p.pmpaddr=(RAM_SIZE>>3)-1U;p.pmp_epoch=11;run_pair(&p);
-	p=basic("pmp/write-forbidden",s_insn(0,11,10,3),0,0,6,PATH_C);p.x[10]=DATA;p.x[11]=1;p.privilege=RISCV_PRIV_U;p.pmpcfg=0x9dU;p.pmpaddr=(RAM_SIZE>>3)-1U;p.pmp_epoch=12;run_pair(&p);
-	p=basic("pmp/window-refresh",i_insn(1,31,0,31,0x13),0,0,6,PATH_C);p.insn[1]=i_insn(0,10,3,6,0x03);p.x[10]=DATA;p.privilege=RISCV_PRIV_U;p.pmpcfg=0x9fU;p.pmpaddr=(RAM_SIZE>>3)-1U;p.pmp_epoch=13;p.scenario=3;p.expected_done=4;run_pair(&p);
+	p=basic("pmp/read-forbidden",i_insn(0,10,WIDE_ACCESS,6,0x03),0,0,6,PATH_C);p.x[10]=DATA;p.privilege=RISCV_PRIV_U;p.pmpcfg=0x9eU;p.pmpaddr=(RAM_SIZE>>3)-1U;p.pmp_epoch=11;run_pair(&p);
+	p=basic("pmp/write-forbidden",s_insn(0,11,10,WIDE_ACCESS),0,0,6,PATH_C);p.x[10]=DATA;p.x[11]=1;p.privilege=RISCV_PRIV_U;p.pmpcfg=0x9dU;p.pmpaddr=(RAM_SIZE>>3)-1U;p.pmp_epoch=12;run_pair(&p);
+	p=basic("pmp/window-refresh",i_insn(1,31,0,31,0x13),0,0,6,PATH_C);p.insn[1]=i_insn(0,10,WIDE_ACCESS,6,0x03);p.x[10]=DATA;p.privilege=RISCV_PRIV_U;p.pmpcfg=0x9fU;p.pmpaddr=(RAM_SIZE>>3)-1U;p.pmp_epoch=13;p.scenario=3;p.expected_done=4;run_pair(&p);
 }
 
 static void code_store_cases(void)
@@ -828,7 +1019,14 @@ static void random_cases(void)
 	for(program=0;program<1000U;program++){
 		Plan p; SupplyStep steps[10]; uint32 k; unsigned before = failures;
 		memset(&p,0,sizeof(p));snprintf(name,sizeof(name),"random/seed-%08x/program-%u",RANDOM_SEED,program);p.name=name;p.pc=CODE;p.count=8;p.budget=8;p.privilege=RISCV_PRIV_M;p.path=PATH_NATIVE;p.min_native=1;p.expected_done=8;p.expected_taken=-1;p.expected_pending=-1;
-		p.x[5]=((uint64)random32()<<32)|random32();p.x[6]=((uint64)random32()<<32)|random32();p.x[7]=((uint64)random32()<<32)|random32();p.x[8]=((uint64)random32()<<32)|random32();p.x[9]=((uint64)random32()<<32)|random32();p.x[10]=DATA+256;
+		for (i = 5U; i <= 9U; i++) {
+#if CPU_CONFIG_XLEN == 64
+			p.x[i] = ((uint64)random32()<<32)|random32();
+#else
+			p.x[i] = random32();
+#endif
+		}
+		p.x[10]=DATA+256;
 		for(i=0;i<7;i++){
 			uint32 q=random32(),rd=5U+(q%5U),rs1=5U+((q>>3)%5U),rs2=5U+((q>>6)%5U);
 			if (i == 2U) {
@@ -846,9 +1044,13 @@ static void random_cases(void)
 			case 5:p.insn[i]=r_insn(0,rs2,rs1,4,rd,0x33);break;
 			case 6:p.insn[i]=r_insn(0,rs2,rs1,1,rd,0x33);break;
 			case 7:p.insn[i]=r_insn(0x20,rs2,rs1,5,rd,0x33);break;
-			case 8:p.insn[i]=i_insn((sint32)(q&63U),10,3,rd,0x03);break;
-			case 9:p.insn[i]=s_insn((sint32)(q&63U),rs2,10,3);break;
+			case 8:p.insn[i]=i_insn((sint32)(q&63U),10,WIDE_ACCESS,rd,0x03);break;
+			case 9:p.insn[i]=s_insn((sint32)(q&63U),rs2,10,WIDE_ACCESS);break;
+#if CPU_CONFIG_XLEN == 64
 			case 10:p.insn[i]=i_insn((sint32)(q&31U),rs1,1,rd,0x1b);break;
+#else
+			case 10:p.insn[i]=r_insn(1,rs2,rs1,(q >> 13) & 7U,rd,0x33);break;
+#endif
 			case 11:p.insn[i]=i_insn((sint32)(q&0x7ffU),rs1,0,rd,0x13);break;
 			default:{
 				static const uint8 f3[] = {0U,1U,4U,5U,6U,7U};
@@ -887,7 +1089,10 @@ int main(void)
 	riscv_idle_spin_halt_init();
 	athrill_idle_spin_halt_init();
 	cpu_init();
-	alu_cases(); shift_logic_cases(); branch_cases(); jump_cases(); chaining_cases();
+	alu_cases(); shift_logic_cases(); branch_cases(); jump_cases(); chaining_cases(); counter_cases();
+#if CPU_CONFIG_XLEN == 32
+	indirect_wrap_case();
+#endif
 	if (failures == 0U) {
 		link_drop_cases(); memory_cases(); pmp_cases(); code_store_cases(); early_end_cases(); random_cases();
 	}

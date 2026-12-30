@@ -5,6 +5,7 @@
 #include "machine_group.h"
 
 #include <cstdio>
+#include <fstream>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
@@ -44,7 +45,11 @@ static bool run_pair(char **args, bool fail_first, unsigned round)
 	if (fail_first) {
 		return result == MachineError::Code::configuration && second.status == 0;
 	}
-	return result == MachineError::Code::none && first.status == 0 && second.status == 0;
+	std::ofstream clock_a(first_log + ".clock");
+	std::ofstream clock_b(second_log + ".clock");
+	clock_a << first.machine->clock.device_clock.clock;
+	clock_b << second.machine->clock.device_clock.clock;
+	return result == MachineError::Code::none && first.status == 0 && second.status == 0 && clock_a && clock_b;
 }
 
 int main(int argc, char **argv)

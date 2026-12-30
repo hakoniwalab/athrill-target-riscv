@@ -4,9 +4,9 @@
  * jit_execute_block() gives the same clocks, counters and results as
  * execute_block(): the same block (build_block()), the same checks after
  * each instruction, the same counter updates. Only how the instructions run
- * differs: the integer add/sub/mul/div family and the immediate loads are
- * native host code; every other instruction calls its execute function from
- * the block (call-threaded). Rules kept by the translation:
+ * differs: integer arithmetic, logic, shifts, branches and jumps have
+ * native paths, as do RV64 Erbium loads and stores. The rest call the
+ * execute functions in the block. Rules kept by the translation:
  *   - (*clock) and pc are up to date before every call and at every exit;
  *     a native instruction only counts, its pc and clock are written later;
  *   - after a called instruction that is not the last one, the block ends
@@ -31,9 +31,12 @@
 typedef struct {
 	uint64 trapped;
 	uint64 *clock;
+#if CPU_CONFIG_XLEN == 64
 	uint32 word;	/* the 32-bit result of a W instruction */
+#endif
 	uint32 pending;	/* clocks to add before the next call */
 	CoreIdType id;
+#if CPU_CONFIG_XLEN == 64
 	/*
 	 * Native loads and stores (riscv_jit_emit_memory()): the core's memory
 	 * window when the block starts (riscv_jit_window()). An access of
@@ -50,6 +53,7 @@ typedef struct {
 	uint64 write_limit[4];
 	uint64 code_lo;
 	uint64 code_span;
+#endif
 	/*
 	 * Chaining: the clocks this run may use (a block's entry check exits
 	 * when the blocks so far and itself would go over), and the slot of the
@@ -58,8 +62,10 @@ typedef struct {
 	uint64 budget;
 	uint64 chain_slot;
 	uint64 indirect_miss;	/* 1: the run ended at a jalr whose target was not in the table */
+	uint64 counted;	/* instructions already counted at a SYSTEM instruction */
 } RiscvJitCtx;
 
+#if CPU_CONFIG_XLEN == 64
 /*
  * The memory window for the direct paths of one block run. The window
  * may change during the block (a C-path access elsewhere refills it), but
@@ -77,6 +83,7 @@ typedef struct {
 	uint64 decode_hi;
 } RiscvJitWindowKey;
 
+#endif
 struct RiscvJitState {
 	AthrillJitState *domain;
 	AthrillJitCache *cache;
@@ -95,8 +102,10 @@ struct RiscvJitState {
 	std_bool pending_indirect;	/* the last run ended at a jalr the table did not have */
 	uint64 link_pmp_epoch;
 	RiscvPrivilege link_privilege;
+#if CPU_CONFIG_XLEN == 64
 	RiscvJitWindowKey window_key;
 	std_bool window_known;
+#endif
 	RiscvJitCtx ctx;
 #ifdef ATHRILL_JIT_DIFF_TEST
 	std_bool enabled;
@@ -117,15 +126,20 @@ void riscv_jit_code_changed(void)
 	jit->pending_indirect = FALSE;
 }
 
-#define RV_X(n) athrill_jit_core((uint32)(offsetof(TargetCoreType, reg.x) + 8U * (uint32)(n)), 8)
-#define RV_X32(n) athrill_jit_core((uint32)(offsetof(TargetCoreType, reg.x) + 8U * (uint32)(n)), 4)
-#define RV_PC athrill_jit_core((uint32)offsetof(TargetCoreType, reg.pc), 8)
+#define RV_X_OFFSET(n) (uint32)(offsetof(TargetCoreType, reg.x) + sizeof(((TargetCoreType *)0)->reg.x[0]) * (n))
+#define RV_X(n) athrill_jit_core(RV_X_OFFSET(n), sizeof(RiscvReg))
+#define RV_PC athrill_jit_core((uint32)offsetof(TargetCoreType, reg.pc), sizeof(RiscvReg))
+#define RV_MSTATUS athrill_jit_core((uint32)offsetof(TargetCoreType, reg.csr.mstatus), sizeof(RiscvReg))
+#define RV_T0 athrill_jit_temp(0U, 8)
+#define RV_T1 athrill_jit_temp(1U, 8)
+#if CPU_CONFIG_XLEN == 64
+#define RV_X32(n) athrill_jit_core(RV_X_OFFSET(n), 4)
 #define RV_WORD athrill_jit_ctx((uint32)offsetof(RiscvJitCtx, word), 4)
+#define RV_F(n) athrill_jit_core((uint32)(offsetof(TargetCoreType, reg.f) + 8U * (uint32)(n)), 8)
+#define RISCV_JIT_MSTATUS_FS (3ULL << 13U)	/* fp_enabled(), fp_dirty() */
+#endif
 #define RV_PENDING athrill_jit_ctx((uint32)offsetof(RiscvJitCtx, pending), 4)
 #define RV_CTX64(field) athrill_jit_ctx((uint32)offsetof(RiscvJitCtx, field), 8)
-#define RV_F(n) athrill_jit_core((uint32)(offsetof(TargetCoreType, reg.f) + 8U * (uint32)(n)), 8)
-#define RV_MSTATUS athrill_jit_core((uint32)offsetof(TargetCoreType, reg.csr.mstatus), 8)
-#define RISCV_JIT_MSTATUS_FS (3ULL << 13U)	/* fp_enabled(), fp_dirty() */
 
 void riscv_jit_report(FILE *stream)
 {
@@ -262,16 +276,9 @@ void riscv_jit_init(void)
 	fprintf(stream, "INFO: RISC-V JIT on (experiment), blocks of %u or more instructions\n", jit->min_length);
 }
 
-/*
- * A called instruction: brings clock and pc up to date, runs it as
- * execute_block() does, and returns 1 when the block must end after it
- * (pc off the next entry, an access fault, a device access).
- */
-static int riscv_jit_call_insn(void *core_v, void *ctx_v, const void *arg)
+/* Bring clock and pc up to date before calling the instruction. */
+static inline int riscv_jit_execute(TargetCoreType *core, RiscvJitCtx *ctx, const RiscvDecodedInsn *entry)
 {
-	TargetCoreType *core = (TargetCoreType *)core_v;
-	RiscvJitCtx *ctx = (RiscvJitCtx *)ctx_v;
-	const RiscvDecodedInsn *entry = (const RiscvDecodedInsn *)arg;
 	int retired;
 
 #ifdef ATHRILL_JIT_DIFF_TEST
@@ -288,12 +295,47 @@ static int riscv_jit_call_insn(void *core_v, void *ctx_v, const void *arg)
 		ctx->trapped++;
 	}
 	core->reg.x[0] = 0;
-	if (core->reg.pc != entry->pc + entry->length) {
+	return retired;
+}
+
+/* A call in the middle of a block can end it early. */
+static int riscv_jit_call_insn(void *core_v, void *ctx_v, const void *arg)
+{
+	TargetCoreType *core = (TargetCoreType *)core_v;
+	const RiscvDecodedInsn *entry = (const RiscvDecodedInsn *)arg;
+
+	riscv_jit_execute(core, ctx_v, entry);
+	if (core->reg.pc != (RiscvReg)(entry->pc + entry->length)) {
 		return 1;
 	}
 	if (core->access_fault || riscv_device_accessed) {
 		return 1;
 	}
+	return 0;
+}
+
+static inline void riscv_jit_count(TargetCoreType *core, uint64 clocks, uint64 retired)
+{
+#if CPU_CONFIG_XLEN == 32
+	riscv_count_rv32(core, clocks, retired);
+#else
+	core->internal_cycle += clocks;
+	core->internal_instret += retired;
+#endif
+}
+
+/* SYSTEM ends the run. A CSR sees the preceding instructions, including
+ * linked blocks, and can change how its own retirement is counted. */
+static int riscv_jit_call_system(void *core_v, void *ctx_v, const void *arg)
+{
+	TargetCoreType *core = core_v;
+	RiscvJitCtx *ctx = ctx_v;
+	uint64 before = ctx->counted - 1U;
+	int retired;
+
+	riscv_jit_count(core, before, before - ctx->trapped);
+	retired = riscv_jit_execute(core, ctx, arg);
+	riscv_jit_count(core, 1U, retired == RISCV_EXEC_RETIRED);
 	return 0;
 }
 
@@ -323,7 +365,7 @@ static void riscv_jit_emit_division(AthrillJitBuilder *b, AthrillJitAluOp op, co
 		AthrillJitLabel *normal = athrill_jit_label_new(b);
 
 		athrill_jit_jump_if(b, ATHRILL_JIT_NE, RV_X(e->rs2), athrill_jit_imm(-1), normal);
-		athrill_jit_jump_if(b, ATHRILL_JIT_EQ, RV_X(e->rs1), athrill_jit_imm((sint64)0x8000000000000000ULL), overflow);
+		athrill_jit_jump_if(b, ATHRILL_JIT_EQ, RV_X(e->rs1), athrill_jit_imm((sint64)RISCV_XLEN_MIN), overflow);
 		athrill_jit_label_place(b, normal);
 	}
 	athrill_jit_alu(b, op, RV_X(e->rd), RV_X(e->rs1), RV_X(e->rs2));
@@ -349,7 +391,7 @@ static void riscv_jit_emit_division(AthrillJitBuilder *b, AthrillJitAluOp op, co
 /*
  * The logic and shift instructions (op_exec_logic.c, op_exec_shift.c).
  * b == NULL: only says whether e is one of them. Shift counts: the host
- * masks them by (width - 1), the same as RISC-V (6 bits; 5 bits for W).
+ * masks them by (width - 1), the same as RISC-V (6 bits; 5 bits for RV32 and W).
  * W forms work on the low 32 bits and sign-extend the result.
  */
 static std_bool riscv_jit_emit_logic_shift(AthrillJitBuilder *b, const RiscvDecodedInsn *e)
@@ -357,7 +399,9 @@ static std_bool riscv_jit_emit_logic_shift(AthrillJitBuilder *b, const RiscvDeco
 	RiscvDecodedExecutor x = e->execute;
 	sint64 imm = (sint64)e->immediate;
 	AthrillJitAluOp op;
+#if CPU_CONFIG_XLEN == 64
 	std_bool word = FALSE;
+#endif
 	std_bool use_imm = TRUE;
 
 	if (x == op_exec_andi) {
@@ -377,13 +421,13 @@ static std_bool riscv_jit_emit_logic_shift(AthrillJitBuilder *b, const RiscvDeco
 		use_imm = FALSE;
 	} else if (x == op_exec_slli) {
 		op = ATHRILL_JIT_SHL;
-		imm &= 63;
+		imm &= CPU_CONFIG_XLEN - 1U;
 	} else if (x == op_exec_srli) {
 		op = ATHRILL_JIT_SHR;
-		imm &= 63;
+		imm &= CPU_CONFIG_XLEN - 1U;
 	} else if (x == op_exec_srai) {
 		op = ATHRILL_JIT_SAR;
-		imm &= 63;
+		imm &= CPU_CONFIG_XLEN - 1U;
 	} else if (x == op_exec_sll) {
 		op = ATHRILL_JIT_SHL;
 		use_imm = FALSE;
@@ -393,6 +437,7 @@ static std_bool riscv_jit_emit_logic_shift(AthrillJitBuilder *b, const RiscvDeco
 	} else if (x == op_exec_sra) {
 		op = ATHRILL_JIT_SAR;
 		use_imm = FALSE;
+#if CPU_CONFIG_XLEN == 64
 	} else if (x == op_exec_slliw) {
 		op = ATHRILL_JIT_SHL;
 		imm &= 31;
@@ -417,18 +462,21 @@ static std_bool riscv_jit_emit_logic_shift(AthrillJitBuilder *b, const RiscvDeco
 		op = ATHRILL_JIT_SAR;
 		use_imm = FALSE;
 		word = TRUE;
+#endif
 	} else {
 		return FALSE;
 	}
 	if (b == NULL) {
 		return TRUE;
 	}
+#if CPU_CONFIG_XLEN == 64
 	if (word) {
 		athrill_jit_alu(b, op, RV_WORD, RV_X32(e->rs1), use_imm ? athrill_jit_imm(imm) : RV_X32(e->rs2));
 		athrill_jit_movs(b, RV_X(e->rd), RV_WORD);
-	} else {
-		athrill_jit_alu(b, op, RV_X(e->rd), RV_X(e->rs1), use_imm ? athrill_jit_imm(imm) : RV_X(e->rs2));
+		return TRUE;
 	}
+#endif
+	athrill_jit_alu(b, op, RV_X(e->rd), RV_X(e->rs1), use_imm ? athrill_jit_imm(imm) : RV_X(e->rs2));
 	return TRUE;
 }
 
@@ -440,7 +488,11 @@ static std_bool riscv_jit_emit_native(AthrillJitBuilder *b, const RiscvDecodedIn
 
 	if ((x != op_exec_addi) && (x != op_exec_add) && (x != op_exec_sub) && (x != op_exec_mul)
 	    && (x != op_exec_div) && (x != op_exec_divu) && (x != op_exec_rem) && (x != op_exec_remu)
+#if CPU_CONFIG_XLEN == 64
 	    && (x != op_exec_addiw) && (x != op_exec_addw) && (x != op_exec_subw)
+#else
+	    && (x != op_exec_mulh) && (x != op_exec_mulhsu) && (x != op_exec_mulhu)
+#endif
 	    && (x != op_exec_li) && (x != op_exec_lui) && (x != op_exec_auipc)
 	    && (x != op_exec_mv) && (x != op_exec_discard)
 	    && !riscv_jit_emit_logic_shift(NULL, e)) {
@@ -455,7 +507,7 @@ static std_bool riscv_jit_emit_native(AthrillJitBuilder *b, const RiscvDecodedIn
 		athrill_jit_mov(b, RV_X(e->rd), RV_X(e->rs1));
 	} else if (x == op_exec_auipc) {
 		/* the pc is known when the block is translated */
-		athrill_jit_mov(b, RV_X(e->rd), athrill_jit_imm((sint64)(e->pc + e->immediate)));
+		athrill_jit_mov(b, RV_X(e->rd), athrill_jit_imm((sint64)(RiscvReg)(e->pc + e->immediate)));
 	} else if (x == op_exec_addi) {
 		athrill_jit_alu(b, ATHRILL_JIT_ADD, RV_X(e->rd), RV_X(e->rs1), athrill_jit_imm(imm));
 	} else if (x == op_exec_add) {
@@ -472,6 +524,7 @@ static std_bool riscv_jit_emit_native(AthrillJitBuilder *b, const RiscvDecodedIn
 		riscv_jit_emit_division(b, ATHRILL_JIT_REMS, e);
 	} else if (x == op_exec_remu) {
 		riscv_jit_emit_division(b, ATHRILL_JIT_REMU, e);
+#if CPU_CONFIG_XLEN == 64
 	} else if (x == op_exec_addiw) {
 		/* RV64 W: the 32-bit result, sign-extended */
 		athrill_jit_alu(b, ATHRILL_JIT_ADD, RV_WORD, RV_X32(e->rs1), athrill_jit_imm(imm));
@@ -482,6 +535,22 @@ static std_bool riscv_jit_emit_native(AthrillJitBuilder *b, const RiscvDecodedIn
 	} else if (x == op_exec_subw) {
 		athrill_jit_alu(b, ATHRILL_JIT_SUB, RV_WORD, RV_X32(e->rs1), RV_X32(e->rs2));
 		athrill_jit_movs(b, RV_X(e->rd), RV_WORD);
+#else
+	} else if ((x == op_exec_mulh) || (x == op_exec_mulhsu) || (x == op_exec_mulhu)) {
+		if (x == op_exec_mulhu) {
+			athrill_jit_mov(b, RV_T0, RV_X(e->rs1));
+		} else {
+			athrill_jit_movs(b, RV_T0, RV_X(e->rs1));
+		}
+		if (x == op_exec_mulh) {
+			athrill_jit_movs(b, RV_T1, RV_X(e->rs2));
+		} else {
+			athrill_jit_mov(b, RV_T1, RV_X(e->rs2));
+		}
+		athrill_jit_alu(b, ATHRILL_JIT_MUL, RV_T0, RV_T0, RV_T1);
+		athrill_jit_alu(b, ATHRILL_JIT_SHR, RV_T0, RV_T0, athrill_jit_imm(32));
+		athrill_jit_mov(b, RV_X(e->rd), RV_T0);
+#endif
 	} else {
 		/* li, lui: the decoded immediate */
 		athrill_jit_mov(b, RV_X(e->rd), athrill_jit_imm(imm));
@@ -489,6 +558,7 @@ static std_bool riscv_jit_emit_native(AthrillJitBuilder *b, const RiscvDecodedIn
 	return TRUE;
 }
 
+#if CPU_CONFIG_XLEN == 64
 /*
  * The integer loads and stores and flw/fsw: size, sign extension, store,
  * float. FALSE: not one.
@@ -555,6 +625,7 @@ static uint32 riscv_jit_size_index(uint8 size)
 	return 3U;
 }
 
+#endif
 /*
  * A load or store with a direct path and the C path:
  *
@@ -581,9 +652,7 @@ typedef struct {
 	uint64 target;
 } RiscvJitCPath;
 
-#define RV_T0 athrill_jit_temp(0U, 8)
-#define RV_T1 athrill_jit_temp(1U, 8)
-
+#if CPU_CONFIG_XLEN == 64
 static std_bool riscv_jit_emit_memory(AthrillJitBuilder *b, const RiscvDecodedInsn *e, uint32 pending, std_bool last,
 				      RiscvJitCPath *c_path)
 {
@@ -642,6 +711,8 @@ static std_bool riscv_jit_emit_memory(AthrillJitBuilder *b, const RiscvDecodedIn
 	athrill_jit_label_place(b, c_path->resume);
 	return TRUE;
 }
+
+#endif
 
 /*
  * An exit to a known pc, with pc and clock written: a chain exit, so that
@@ -711,7 +782,7 @@ static std_bool riscv_jit_emit_branch(AthrillJitBuilder *b, const RiscvDecodedIn
 				      RiscvJitCPath *taken)
 {
 	RiscvDecodedExecutor x = e->execute;
-	uint64 target = e->pc + e->immediate;
+	RiscvReg target = e->pc + e->immediate;
 	AthrillJitCond cond;
 
 	if (x == op_exec_beq) {
@@ -754,8 +825,9 @@ static std_bool riscv_jit_emit_branch(AthrillJitBuilder *b, const RiscvDecodedIn
 static std_bool riscv_jit_emit_jump(AthrillJitBuilder *b, const RiscvDecodedInsn *e, uint32 pending,
 				    RiscvJitCPath *c_path, std_bool *pc_written, std_bool *known, uint64 *next_pc)
 {
-	uint64 next = e->pc + e->length;
-	uint64 target;
+	RiscvReg next = e->pc + e->length;
+	RiscvReg target;
+	AthrillJitOperand address = athrill_jit_temp(0U, sizeof(RiscvReg));
 
 	if (e->execute == op_exec_jal) {
 		target = e->pc + e->immediate;
@@ -780,8 +852,12 @@ static std_bool riscv_jit_emit_jump(AthrillJitBuilder *b, const RiscvDecodedInsn
 	c_path->last = TRUE;
 	c_path->taken = FALSE;
 	c_path->target = 0U;
-	athrill_jit_alu(b, ATHRILL_JIT_ADD, RV_T0, RV_X(e->rs1), athrill_jit_imm((sint64)e->immediate));
-	athrill_jit_alu(b, ATHRILL_JIT_AND, RV_T0, RV_T0, athrill_jit_imm(-2));
+	athrill_jit_alu(b, ATHRILL_JIT_ADD, address, RV_X(e->rs1), athrill_jit_imm((sint64)e->immediate));
+	athrill_jit_alu(b, ATHRILL_JIT_AND, address, address, athrill_jit_imm(-2));
+#if CPU_CONFIG_XLEN == 32
+	/* The self-jump check and indirect table use 64-bit addresses. */
+	athrill_jit_mov(b, RV_T0, address);
+#endif
 	athrill_jit_jump_if(b, ATHRILL_JIT_EQ, RV_T0, athrill_jit_imm((sint64)e->pc), c_path->start);
 	if (e->rd != 0U) {
 		athrill_jit_mov(b, RV_X(e->rd), athrill_jit_imm((sint64)next));
@@ -792,6 +868,7 @@ static std_bool riscv_jit_emit_jump(AthrillJitBuilder *b, const RiscvDecodedInsn
 	return TRUE;
 }
 
+#if CPU_CONFIG_XLEN == 64
 static inline std_bool riscv_jit_window_unchanged(const struct RiscvJitState *jit, const TargetCoreType *core)
 {
 	const RiscvJitWindowKey *key = &jit->window_key;
@@ -859,6 +936,7 @@ static void riscv_jit_window(struct RiscvJitState *jit, TargetCoreType *core)
 	jit->window_known = TRUE;
 }
 
+#endif
 static void riscv_jit_flush_clock(struct RiscvJitState *jit, AthrillJitBuilder *b, uint32 *pending)
 {
 	if (*pending == 0U) {
@@ -900,11 +978,14 @@ static AthrillJitCode *riscv_jit_translate(struct RiscvJitState *jit, const Risc
 		}
 		athrill_jit_count(b, 1U);
 		pending++;
+#if CPU_CONFIG_XLEN == 64
 		if (riscv_jit_emit_memory(b, e, pending, last, &c_paths[c_path_count])) {
 			c_path_count++;
 			jit->insns_native++;
 			last_native = TRUE;
-		} else if (riscv_jit_emit_branch(b, e, pending, &c_paths[c_path_count])) {
+		} else
+#endif
+		if (riscv_jit_emit_branch(b, e, pending, &c_paths[c_path_count])) {
 			c_path_count++;
 			jit->insns_native++;
 			last_native = TRUE;
@@ -921,7 +1002,12 @@ static AthrillJitCode *riscv_jit_translate(struct RiscvJitState *jit, const Risc
 		} else {
 			athrill_jit_mov(b, RV_PENDING, athrill_jit_imm(pending));
 			pending = 0U;
-			athrill_jit_call(b, riscv_jit_call_insn, e);
+			if ((e->instruction & 0x7fU) == 0x73U) {
+				athrill_jit_mov(b, RV_CTX64(counted), athrill_jit_done());
+				athrill_jit_call(b, riscv_jit_call_system, e);
+			} else {
+				athrill_jit_call(b, riscv_jit_call_insn, e);
+			}
 			if (!last) {
 				athrill_jit_exit_if(b, ATHRILL_JIT_NE, athrill_jit_result(), athrill_jit_imm(0));
 			}
@@ -935,7 +1021,7 @@ static AthrillJitCode *riscv_jit_translate(struct RiscvJitState *jit, const Risc
 	if (last_native) {
 		riscv_jit_flush_clock(jit, b, &pending);
 		if (!pc_written) {
-			next_pc = e->pc + e->length;
+			next_pc = (RiscvReg)(e->pc + e->length);
 			athrill_jit_mov(b, RV_PC, athrill_jit_imm((sint64)next_pc));
 		}
 		if (next_known) {
@@ -1062,16 +1148,22 @@ uint64 jit_execute_block(CpuType *cpu, TargetCoreType *core, CoreIdType id, uint
 	jit->pending_indirect = FALSE;
 	core->access_fault = FALSE;
 	ctx->trapped = 0U;
+	ctx->counted = 0U;
 	ctx->clock = clock;
-	ctx->word = 0U;
 	ctx->pending = 0U;
 	ctx->id = id;
+#if CPU_CONFIG_XLEN == 64
+	ctx->word = 0U;
 	if (!riscv_jit_window_unchanged(jit, core)) {
 		riscv_jit_window(jit, core);
 	}
+#endif
 	ctx->budget = budget;
 	ctx->chain_slot = 0U;
 	ctx->indirect_miss = 0U;
+#if CPU_CONFIG_XLEN == 32
+	riscv_begin_count_rv32(core);
+#endif
 	done = athrill_jit_code_run(code, core, ctx);
 	jit->pending_slot = (AthrillJitChainSlot *)(uintptr_t)ctx->chain_slot;
 	jit->pending_indirect = (ctx->indirect_miss != 0U);
@@ -1079,8 +1171,9 @@ uint64 jit_execute_block(CpuType *cpu, TargetCoreType *core, CoreIdType id, uint
 	jit->insns_run += done;
 	jit->block_length_sum += length;
 	jit->run_length[(done <= RISCV_BLOCK_MAX_LENGTH) ? done : RISCV_BLOCK_MAX_LENGTH]++;
-	core->internal_cycle += done;
-	core->internal_instret += done - ctx->trapped;
+	if (ctx->counted == 0U) {
+		riscv_jit_count(core, done, done - ctx->trapped);
+	}
 	cpu->cores[id].elaps += done;
 	return done;
 }
@@ -1098,7 +1191,9 @@ void riscv_jit_test_set_enabled(std_bool enabled)
 	if (jit != NULL) {
 		jit->enabled = enabled;
 		jit->min_length = 1U;
+#if CPU_CONFIG_XLEN == 64
 		jit->window_known = FALSE;
+#endif
 		riscv_jit_code_changed();	/* no chain link carries over between runs */
 	}
 }

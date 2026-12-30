@@ -21,9 +21,6 @@ set(ATHRILL_ADDRESS_WIDTH ${RISCV_XLEN} CACHE STRING "Athrill bus address width"
 add_compile_definitions(CPU_CONFIG_XLEN=${RISCV_XLEN})
 if(RISCV_XLEN STREQUAL "32")
   set(_riscv_erbium_default OFF)
-  if(ATHRILL_ENABLE_JIT)
-    message(FATAL_ERROR "ATHRILL_ENABLE_JIT is not supported for RV32 yet")
-  endif()
 else()
   set(_riscv_erbium_default ON)
 endif()
@@ -264,6 +261,7 @@ if(BUILD_TESTING)
     add_test(NAME athrill-fpu-fast-erbium COMMAND athrill-fpu-fast-erbium-test)
   endif()
   unset(_fpu_fast_test_sources)
+  endif()
   if(ATHRILL_ENABLE_JIT)
     add_executable(athrill-jit-diff-test test/jit_diff_test.c
       ${RISCV_CPU_SOURCES} ${ATHRILL_JIT_SOURCES}
@@ -272,7 +270,6 @@ if(BUILD_TESTING)
     riscv_target(athrill-jit-diff-test)
     target_compile_definitions(athrill-jit-diff-test PRIVATE ATHRILL_JIT_DIFF_TEST=1)
     add_test(NAME athrill-jit-diff COMMAND athrill-jit-diff-test)
-  endif()
   endif()
   add_executable(athrill-symbol-lookup-test "${ATHRILL_SOURCE_DIR}/test/symbol_lookup_test.c"
     "${ATHRILL_SRC_DIR}/lib/symbol_ops.c")
@@ -362,13 +359,20 @@ if(BUILD_TESTING)
   if(RISCV_ESP32C3 AND Python3_FOUND)
     file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
       "DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb\nDEVICE_CPU_FREQ 160\n")
+    function(esp32c3_firmware name config elf clocks)
+      set(args --athrill $<TARGET_FILE:athrill3>
+        --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+        --device-config "${CMAKE_BINARY_DIR}/${config}" --elf "${RISCV_FIRMWARE_DIR}/${elf}"
+        --clocks ${clocks} ${ARGN})
+      add_test(NAME firmware-esp32c3-${name} COMMAND Python3::Interpreter "${_runner}" ${args})
+      if(ATHRILL_ENABLE_JIT)
+        add_test(NAME firmware-esp32c3-${name}-jit COMMAND Python3::Interpreter "${_runner}" ${args} --compare-jit)
+        set_tests_properties(firmware-esp32c3-${name}-jit PROPERTIES TIMEOUT 300)
+      endif()
+    endfunction()
     foreach(_program uart interrupt)
       if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-${_program}-test.elf")
-        add_test(NAME firmware-esp32c3-${_program} COMMAND Python3::Interpreter "${_runner}"
-          --athrill $<TARGET_FILE:athrill3>
-          --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
-          --device-config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
-          --elf "${RISCV_FIRMWARE_DIR}/esp32c3-${_program}-test.elf" --clocks 6000000)
+        esp32c3_firmware(${_program} esp32c3-device-config.txt esp32c3-${_program}-test.elf 6000000)
       endif()
     endforeach()
     if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-batch-test.elf")
@@ -394,17 +398,21 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
         "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
         "${RISCV_FIRMWARE_DIR}/esp32c3-batch-test.elf" ${batch_plugin})
+      if(ATHRILL_ENABLE_JIT)
+        add_test(NAME esp32c3-batch-jit COMMAND Python3::Interpreter
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/batch.py" --jit
+          $<TARGET_FILE:athrill-esp32c3-batch-test>
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+          "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
+          "${RISCV_FIRMWARE_DIR}/esp32c3-batch-test.elf" ${batch_plugin})
+      endif()
     endif()
     # The chip's own ROM and an official image of AtomVM, which the user gets: README.md.
     if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin")
       file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-atomvm-config.txt"
         "DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb\nDEVICE_CPU_FREQ 160\n"
         "DEBUG_FUNC_ENABLE_SKIP_CLOCK 1\nDEVICE_CONFIG_FLASH_main ${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin\n")
-      add_test(NAME firmware-esp32c3-atomvm COMMAND Python3::Interpreter "${_runner}"
-        --athrill $<TARGET_FILE:athrill3>
-        --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
-        --device-config "${CMAKE_BINARY_DIR}/esp32c3-atomvm-config.txt"
-        --elf "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" --clocks 200000000
+      esp32c3_firmware(atomvm esp32c3-atomvm-config.txt esp32c3-rom.elf 200000000
         --expect "AtomVM finished with return value: ok")
     endif()
   endif()
@@ -499,6 +507,9 @@ if(BUILD_TESTING)
       set(machine_modes pair repeat failure)
       if(ATHRILL_ENABLE_JIT)
         list(APPEND machine_modes repeat-jit repeat-mixed failure-jit)
+        if(RISCV_ESP32C3)
+          list(APPEND machine_modes pair-jit)
+        endif()
       endif()
       foreach(mode IN LISTS machine_modes)
         add_test(NAME machines-${mode} COMMAND Python3::Interpreter -B
