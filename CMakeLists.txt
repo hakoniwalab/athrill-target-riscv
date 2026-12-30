@@ -219,7 +219,16 @@ add_executable(athrill3 "${ATHRILL_MAIN_ENTRY_SOURCE}")
 riscv_target(athrill3)
 set(RISCV_EXECUTABLE_LIBRARIES athrill_main athrill_cui athrill_riscv_cpu
   athrill_riscv_device athrill_bus athrill_loader athrill_mpu athrill_std athrill_riscv_config)
-target_link_libraries(athrill3 PRIVATE ${RISCV_EXECUTABLE_LIBRARIES})
+# For every program with the whole simulator. The libraries need each other, and
+# GNU ld looks for a name only in later ones: it has to go through them again.
+function(riscv_link_simulator name)
+  if(APPLE OR MSVC)
+    target_link_libraries(${name} PRIVATE ${RISCV_EXECUTABLE_LIBRARIES})
+  else()
+    target_link_libraries(${name} PRIVATE -Wl,--start-group ${RISCV_EXECUTABLE_LIBRARIES} -Wl,--end-group)
+  endif()
+endfunction()
+riscv_link_simulator(athrill3)
 if(ATHRILL_BUILD_CPU_MODULE)
   athrill_add_cpu_module(athrill-cpu-riscv${RISCV_XLEN} ${RISCV_EXECUTABLE_LIBRARIES})
   riscv_target(athrill-cpu-riscv${RISCV_XLEN})
@@ -299,21 +308,15 @@ if(BUILD_TESTING)
   riscv_target(athrill-mmio-register-test)
   add_test(NAME athrill-mmio-register COMMAND athrill-mmio-register-test)
   # Decoder dump for test/crosscheck_decoder.py.
-  add_executable(athrill-decoder-dump test/decoder_dump.c test/common/host_cpuemu_stub.c ${RISCV_MACHINE_STUB})
+  add_executable(athrill-decoder-dump test/decoder_dump.c)
   riscv_target(athrill-decoder-dump)
-  target_link_libraries(athrill-decoder-dump PRIVATE athrill_riscv_cpu
-    athrill_riscv_device athrill_bus athrill_mpu athrill_std
-    athrill_riscv_config athrill_riscv_device)
+  riscv_link_simulator(athrill-decoder-dump)
   add_executable(athrill-decode-benchmark test/decode_benchmark.c
     ${RISCV_CPU_SOURCES} ${ATHRILL_JIT_SOURCES} test/common/host_cpuemu_stub.c test/common/idle_spin_halt_stub.c ${RISCV_MACHINE_STUB})
   riscv_target(athrill-decode-benchmark)
-  add_executable(athrill-decode-test test/decode_test.c test/common/host_cpuemu_stub.c ${RISCV_MACHINE_STUB})
+  add_executable(athrill-decode-test test/decode_test.c)
   riscv_target(athrill-decode-test)
-  # The memory map in athrill_riscv_config refers to the device registers,
-  # so the device library follows it again for single-pass linkers (GNU ld).
-  target_link_libraries(athrill-decode-test PRIVATE athrill_riscv_cpu
-    athrill_riscv_device athrill_bus athrill_mpu athrill_std
-    athrill_riscv_config athrill_riscv_device)
+  riscv_link_simulator(athrill-decode-test)
   add_test(NAME athrill-decode COMMAND athrill-decode-test)
 
   # Firmware tests: build the programs with test/build-firmware.sh into
@@ -409,7 +412,7 @@ if(BUILD_TESTING)
       src/device/device_tree.c test/esp32c3/batch_host.c)
     riscv_target(athrill-esp32c3-batch-test)
     target_compile_definitions(athrill-esp32c3-batch-test PRIVATE athrill_device_tick=batch_tick)
-    target_link_libraries(athrill-esp32c3-batch-test PRIVATE ${RISCV_EXECUTABLE_LIBRARIES})
+    riscv_link_simulator(athrill-esp32c3-batch-test)
     set(batch_plugin)
     if(EXISTS "${ATHRILL_DEVICE_DIR}/tests/test_plugin.c")
       if(NOT TARGET test_plugin_good)
@@ -500,7 +503,7 @@ if(BUILD_TESTING)
       add_executable(athrill-esp32c3-reset-test test/esp32c3/reset_host.cpp src/device/device_tree.c)
       riscv_target(athrill-esp32c3-reset-test)
       target_compile_definitions(athrill-esp32c3-reset-test PRIVATE athrill_device_tick=reset_tick)
-      target_link_libraries(athrill-esp32c3-reset-test PRIVATE ${RISCV_EXECUTABLE_LIBRARIES})
+      riscv_link_simulator(athrill-esp32c3-reset-test)
       add_test(NAME esp32c3-reset-host COMMAND athrill-esp32c3-reset-test
         "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
         "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt" "${_reset_elf}")
@@ -547,12 +550,7 @@ if(BUILD_TESTING)
     if(_machine_elf_a)
       add_executable(athrill-machine-test test/machine/run.cpp)
       riscv_target(athrill-machine-test)
-      if(APPLE OR MSVC)
-        target_link_libraries(athrill-machine-test PRIVATE ${RISCV_EXECUTABLE_LIBRARIES})
-      else()
-        target_link_libraries(athrill-machine-test PRIVATE -Wl,--start-group
-          ${RISCV_EXECUTABLE_LIBRARIES} -Wl,--end-group)
-      endif()
+      riscv_link_simulator(athrill-machine-test)
       foreach(mode pair repeat failure)
         add_test(NAME machines-${mode} COMMAND Python3::Interpreter -B
           "${CMAKE_CURRENT_SOURCE_DIR}/test/machine/run.py" ${mode}
