@@ -346,3 +346,80 @@ void riscv_decode_cache_invalidate_pages(
 		}
 	}
 }
+
+#if CPU_CONFIG_ESP32C3
+static std_bool invalidate_range(TargetCoreType *core, uint64 start, uint64 end)
+{
+	/* A 4-byte instruction can reach into the range from the previous page. */
+	uint64 first = (start >= 3U) ? start - 3U : 0U;
+	uint64 first_page = first >> RISCV_DECODE_PAGE_SHIFT;
+	uint64 last_page = (end - 1U) >> RISCV_DECODE_PAGE_SHIFT;
+	uint64 count = last_page - first_page + 1U;
+	std_bool scan_directory = count > RISCV_DECODE_DIRECTORY_SIZE;
+	std_bool changed = FALSE;
+	uint64 i;
+
+	if (scan_directory) {
+		count = RISCV_DECODE_DIRECTORY_SIZE;
+	}
+	for (i = 0U; i < count; i++) {
+		RiscvDecodePage *page;
+		std_bool dropped = FALSE;
+		uint32 j;
+
+		page = scan_directory ? core->decode_pages[i] :
+			riscv_decode_page(core, (first_page + i) << RISCV_DECODE_PAGE_SHIFT);
+		if (page == NULL || page->base >= end || page->base + (1ULL << RISCV_DECODE_PAGE_SHIFT) <= first) {
+			continue;
+		}
+		for (j = 0U; j < RISCV_DECODE_PAGE_ENTRIES; j++) {
+			RiscvDecodedInsn *entry = &page->entries[j];
+
+			if (entry->valid && entry->pc < end && (uint64)entry->pc + entry->length > start) {
+				entry->valid = 0U;
+				dropped = TRUE;
+			}
+		}
+		if (dropped) {
+			/* The core may still be executing an instruction on this page. */
+			page->generation++;
+			changed = TRUE;
+		}
+	}
+	return changed;
+}
+
+void riscv_code_range_changed(TargetCoreType *core, uint32 address, uint32 size)
+{
+	const uint64 data_end = ESP32C3_SRAM1_DATA + ESP32C3_SRAM1_SIZE;
+	const uint64 offset = ESP32C3_SRAM1_CODE - ESP32C3_SRAM1_DATA;
+	uint64 start = address;
+	uint64 end = start + size;
+	std_bool changed = FALSE;
+
+	if (size == 0U) {
+		return;
+	}
+	/* TRM 3.3.2: only the part in SRAM 1 moves to the instruction bus. */
+	if (start < data_end && end > ESP32C3_SRAM1_DATA) {
+		if (start < ESP32C3_SRAM1_DATA) {
+			changed = invalidate_range(core, start, ESP32C3_SRAM1_DATA);
+			start = ESP32C3_SRAM1_DATA;
+		}
+		if (end > data_end) {
+			changed |= invalidate_range(core, data_end, end);
+			end = data_end;
+		}
+		start += offset;
+		end += offset;
+	}
+	changed |= invalidate_range(core, start, end);
+#ifdef ATHRILL_ENABLE_JIT
+	if (changed) {
+		riscv_jit_code_changed();
+	}
+#else
+	(void)changed;
+#endif
+}
+#endif

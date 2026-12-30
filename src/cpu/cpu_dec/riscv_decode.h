@@ -141,8 +141,17 @@ void riscv_decode_cache_invalidate_pages(
 	uint64 address,
 	uint32 size);
 
+#if CPU_CONFIG_ESP32C3
 /*
- * Drops the entries a store of size bytes at address overwrites. Most
+ * Whoever changes code bytes or their mapping must signal it in one of
+ * two ways: riscv_decode_cache_invalidate() for one store, or this function
+ * for a range.
+ */
+void riscv_code_range_changed(TargetCoreType *core, uint32 address, uint32 size);
+#endif
+
+/*
+ * Drops the entries one store of size bytes at address overwrites. Most
  * stores go to data, whose pages hold no decoded code: only the pages of
  * the first and last byte that an overwritten instruction can occupy are
  * looked at before the entries are.

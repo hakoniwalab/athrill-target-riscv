@@ -480,6 +480,7 @@ static void check_decode_directory(void)
 static void check_flash_invalidation(void)
 {
 	uint8 *flash = mpu_address_map.dynamic_map[5].data;
+	const uint32 middle = FLASH_BASE + FLASH_BLOCK_SIZE / 2U;
 	const uint32 last = FLASH_BLOCK_SIZE - (1U << RISCV_DECODE_PAGE_SHIFT);
 	const uint32 code[] = {
 		0x00000013U, /* nop */
@@ -491,6 +492,16 @@ static void check_flash_invalidation(void)
 	RiscvDecodedInsn *second;
 
 	cpu_reset(0);
+	memcpy(flash + FLASH_BLOCK_SIZE / 2U, code, sizeof(code));
+	core->reg.pc = middle;
+	run(3U);
+	first = riscv_decode_lookup(core, middle);
+	check("flash middle page cached", TRUE, first->valid);
+	check("flash first page absent", TRUE, riscv_decode_page(core, FLASH_BASE) == NULL);
+	check("flash last page absent", TRUE, riscv_decode_page(core, FLASH_BASE + last) == NULL);
+	riscv_code_range_changed(core, FLASH_BASE, FLASH_BLOCK_SIZE);
+	check("flash middle page invalidated", FALSE, first->valid);
+
 	memcpy(flash, code, sizeof(code));
 	memcpy(flash + last, code, sizeof(code));
 	core->reg.pc = FLASH_BASE;
@@ -506,7 +517,7 @@ static void check_flash_invalidation(void)
 	/* A new mapping changes the middle of each block behind the CPU's back. */
 	memcpy(flash + 4U, &changed, sizeof(changed));
 	memcpy(flash + last + 4U, &changed, sizeof(changed));
-	riscv_decode_cache_invalidate(core, FLASH_BASE, FLASH_BLOCK_SIZE);
+	riscv_code_range_changed(core, FLASH_BASE, FLASH_BLOCK_SIZE);
 	check("flash first page invalidated", FALSE, first->valid);
 	check("flash last page invalidated", FALSE, second->valid);
 
@@ -524,6 +535,109 @@ static void check_flash_invalidation(void)
 	run(1U);
 	check("flash execute_cached", 2U, core->reg.x[5]);
 	check("flash block exceeds budget", 2U, second->block_length);
+}
+
+static RiscvDecodedInsn *cache_nop(uint32 pc, uint8 length)
+{
+	RiscvDecodedInsn *entry = riscv_decode_slot(core, pc);
+
+	if (entry == NULL || !riscv_decode_fill(pc, 0x00000013U, length, entry)) {
+		abort();
+	}
+	return entry;
+}
+
+static void check_range_boundary(void)
+{
+	const uint32 boundary = FLASH_BASE + (1U << RISCV_DECODE_PAGE_SHIFT);
+	RiscvDecodedInsn *neighbour;
+	RiscvDecodedInsn *crossing;
+	RiscvDecodedInsn *next;
+	RiscvDecodePage *before;
+	RiscvDecodePage *after;
+
+	cpu_reset(0);
+	neighbour = cache_nop(boundary - 4U, 2U);
+	crossing = cache_nop(boundary - 2U, 4U);
+	next = cache_nop(boundary + 2U, 4U);
+	before = riscv_decode_page(core, boundary - 2U);
+	after = riscv_decode_page(core, boundary);
+
+	riscv_code_range_changed(core, boundary + 1U, 0U);
+	check("zero size keeps crossing instruction", TRUE, crossing->valid);
+	check("zero size keeps generation", 0U, before->generation);
+	riscv_code_range_changed(core, boundary + 1U, 1U);
+	check("crossing instruction invalidated", FALSE, crossing->valid);
+	check("previous neighbour stays valid", TRUE, neighbour->valid);
+	check("next neighbour stays valid", TRUE, next->valid);
+	check("previous page generation", 1U, before->generation);
+	check("next page generation", 0U, after->generation);
+	riscv_code_range_changed(core, boundary + 1U, 1U);
+	check("already invalid entry keeps generation", 1U, before->generation);
+}
+
+static void check_sram_invalidation(void)
+{
+	const uint32 data_end = SRAM_DATA + SRAM_SIZE;
+	const uint32 code_end = SRAM_CODE + SRAM_SIZE;
+	RiscvDecodedInsn *first;
+	RiscvDecodedInsn *second;
+	RiscvDecodedInsn *last;
+	RiscvDecodedInsn *before;
+	RiscvDecodedInsn *after;
+	RiscvDecodedInsn *rom;
+
+	cpu_reset(0);
+	first = cache_nop(SRAM_CODE, 4U);
+	second = cache_nop(SRAM_CODE + 4U, 4U);
+	last = cache_nop(code_end - 4U, 4U);
+	riscv_code_range_changed(core, SRAM_DATA, SRAM_SIZE);
+	check("SRAM 1 first instruction", FALSE, first->valid);
+	check("SRAM 1 second instruction", FALSE, second->valid);
+	check("SRAM 1 last instruction", FALSE, last->valid);
+	check("SRAM 1 first page generation", 1U, riscv_decode_page(core, SRAM_CODE)->generation);
+	check("SRAM 1 last page generation", 1U, riscv_decode_page(core, code_end - 4U)->generation);
+
+	first = cache_nop(SRAM_CODE, 4U);
+	second = cache_nop(SRAM_CODE + 4U, 4U);
+	last = cache_nop(code_end - 4U, 4U);
+	before = cache_nop(SRAM_CODE - 4U, 4U);
+	after = cache_nop(code_end, 4U);
+	riscv_code_range_changed(core, SRAM_DATA - 4U, 8U);
+	check("range enters SRAM 1", FALSE, first->valid);
+	check("range ends before second instruction", TRUE, second->valid);
+	check("before SRAM 1 alias stays valid", TRUE, before->valid);
+	riscv_code_range_changed(core, data_end - 1U, 8U);
+	check("range leaves SRAM 1", FALSE, last->valid);
+	check("after SRAM 1 alias stays valid", TRUE, after->valid);
+
+	last = cache_nop(code_end - 4U, 4U);
+	rom = cache_nop(ROM_BASE, 4U);
+	riscv_code_range_changed(core, data_end - 1U, ROM_BASE + 1U - (data_end - 1U));
+	check("mixed range reaches SRAM 1 alias", FALSE, last->valid);
+	check("mixed range reaches ROM address", FALSE, rom->valid);
+	check("mixed range keeps second instruction", TRUE, second->valid);
+}
+
+static void check_address_space_end(void)
+{
+	RiscvDecodedInsn *last;
+	RiscvDecodedInsn *outside;
+	RiscvDecodePage *page;
+
+	cpu_reset(0);
+	last = cache_nop(0xfffffffcU, 4U);
+	page = riscv_decode_page(core, 0xfffffffcU);
+	outside = cache_nop(ROM_BASE, 4U);
+	riscv_code_range_changed(core, 0xffffffffU, 1U);
+	check("end of address space", FALSE, last->valid);
+	check("last page generation", 1U, page->generation);
+	last = cache_nop(0xfffffffcU, 4U);
+	riscv_code_range_changed(core, FLASH_BASE, 0U - FLASH_BASE);
+	check("directory walk reaches last page", FALSE, last->valid);
+	check("directory walk generation", 2U, page->generation);
+	check("directory walk keeps outside entry", TRUE, outside->valid);
+	check("outside page generation", 0U, riscv_decode_page(core, ROM_BASE)->generation);
 }
 
 static void check_memory(void)
@@ -604,6 +718,9 @@ int main(void)
 	check_decode_pages();
 	check_decode_directory();
 	check_flash_invalidation();
+	check_range_boundary();
+	check_sram_invalidation();
+	check_address_space_end();
 	riscv_decode_cache_clear(core);
 	free(regions[1].data);
 	free(regions[3].data);
