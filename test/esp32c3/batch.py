@@ -2,9 +2,11 @@
 from difflib import unified_diff
 from pathlib import Path
 import re
-import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import console as console_output
 
 
 def run(exe, memory, config, elf, plugin, batch, skip):
@@ -17,8 +19,7 @@ def run(exe, memory, config, elf, plugin, batch, skip):
         if plugin:
             text += f"DEVICE_CONFIG_DEVICE_PLUGIN_0 vendor%2Cplugin={plugin}\n"
         settings.write_text(text)
-        result = subprocess.run([exe, "-c1", "-m", memory, "-d", str(settings), "-t1600000", elf],
-                                capture_output=True, timeout=60)
+        result = console_output.run([exe, "-c1", "-m", memory, "-d", str(settings), "-t1600000", elf], timeout=60)
     console = result.stdout.partition(b"BATCH START\n")[2]
     final = re.search(rb"^FINAL .* halt=1 .* mcause=0x0000000080000003$", result.stderr, re.M)
     ticks = re.search(rb"^TICKS (\d+)$", result.stderr, re.M)

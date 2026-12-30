@@ -1,11 +1,10 @@
 """Restore around each reset and compare the next boundary byte for byte."""
 import json
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 
-from run import HALT, PRIVILEGE, compare, word
+from run import HALT, PRIVILEGE, compare, console, word
 
 
 def main():
@@ -23,8 +22,7 @@ def main():
         machine = ["--machine", "-c1", "-m", memory, "-d", settings, "-t16000", elf]
 
         def run(options):
-            result = subprocess.run([exe, "--max-delay-usec", "1", *options, *machine],
-                                    cwd=work, capture_output=True, timeout=50)
+            result = console.run([exe, "--max-delay-usec", "1", *options, *machine], cwd=work, timeout=50)
             if result.returncode or b"SELFTEST PASS\n" not in result.stdout:
                 raise AssertionError(f"{result.stdout!r} {result.stderr!r}")
 

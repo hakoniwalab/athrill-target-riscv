@@ -5,8 +5,11 @@ import json
 from pathlib import Path
 import shutil
 import struct
-import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import console
 
 HERE = Path(__file__).resolve().parent
 MHZ = 160
@@ -26,7 +29,7 @@ def run(args, work, delay, end, saves, restore=None):
         command += ["--save", f"{time}us:{path}"]
     command += ["--machine", "-c1", "-m", str(HERE / "memory.txt"), "-d", str(work / "device.txt"),
                 "-t", str(end * MHZ), "--console-log", str(work / "console.txt"), str(args.guest)]
-    return subprocess.run(command, cwd=work, capture_output=True, timeout=50)
+    return console.run(command, cwd=work, timeout=50)
 
 
 def word(data, offset):

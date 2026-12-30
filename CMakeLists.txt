@@ -73,7 +73,14 @@ get_filename_component(ATHRILL_DEVICE_DIR "${ATHRILL_DEVICE_DIR}" ABSOLUTE
 if(NOT EXISTS "${ATHRILL_DEVICE_DIR}/include/athrill_device_if.h")
   message(FATAL_ERROR "athrill-device is required: set ATHRILL_DEVICE_DIR (${ATHRILL_DEVICE_DIR})")
 endif()
+option(RISCV_DEVICE_TESTS "Also build and register athrill-device's own tests" ON)
+set(_riscv_build_testing ${BUILD_TESTING})
+if(NOT RISCV_DEVICE_TESTS)
+  set(BUILD_TESTING OFF)
+endif()
 add_subdirectory("${ATHRILL_DEVICE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/athrill-device")
+set(BUILD_TESTING ${_riscv_build_testing})
+unset(_riscv_build_testing)
 option(ATHRILL_ENABLE_EXDEV "Enable external device loading" ON)
 # Batched execution in the core's background loop: up to this many clocks
 # without a device tick while no device event is due (see cpuemu.cpp).
@@ -93,6 +100,9 @@ if(ATHRILL_ENABLE_EXDEV)
   target_compile_definitions(athrill_riscv_config INTERFACE EXDEV_ENABLE)
 endif()
 target_link_libraries(athrill_riscv_config INTERFACE Threads::Threads m ${CMAKE_DL_LIBS})
+if(WIN32)
+  target_link_libraries(athrill_riscv_config INTERFACE ws2_32)
+endif()
 
 set(RISCV_INCLUDES
     "${ATHRILL_DEVICE_DIR}/include"
@@ -109,6 +119,9 @@ set(RISCV_INCLUDES
 function(riscv_target name)
   athrill_apply_common_settings(${name})
   target_include_directories(${name} PRIVATE ${RISCV_INCLUDES})
+  if(WIN32)	# pthread.h
+    target_include_directories(${name} BEFORE PRIVATE "${ATHRILL_DEVICE_DIR}/compat/windows")
+  endif()
   target_link_libraries(${name} PRIVATE athrill_riscv_config)
 endfunction()
 
@@ -175,7 +188,10 @@ set(DEVICE_SOURCES ${ATHRILL_DEVICE_COMMON_SOURCES} ${ATHRILL_DEVICE_THREAD_SOUR
   src/debugger/executor/concrete_executor/dbg_target_cpu.c
   src/debugger/executor/concrete_executor/dbg_target_serial.c)
 if(ATHRILL_ENABLE_EXDEV)
-  list(APPEND DEVICE_SOURCES ${ATHRILL_DEVICE_EXDEV_SOURCES} ${ATHRILL_DEVICE_EXDEV_POSIX_SOURCES})
+  list(APPEND DEVICE_SOURCES ${ATHRILL_DEVICE_EXDEV_SOURCES})
+  if(NOT WIN32)
+    list(APPEND DEVICE_SOURCES ${ATHRILL_DEVICE_EXDEV_POSIX_SOURCES})
+  endif()
 endif()
 add_library(athrill_riscv_device STATIC ${DEVICE_SOURCES})
 target_include_directories(athrill_riscv_device PRIVATE
@@ -462,10 +478,13 @@ if(BUILD_TESTING)
     if(RISCV_ESP32C3)
       list(APPEND state_args "${ATHRILL_DEVICE_DIR}/src/esp32c3_intmtx.c")
     endif()
-    add_test(NAME state-fields COMMAND Python3::Interpreter -B "${state_tool}" ${state_args})
-    add_test(NAME state-fields-mutations COMMAND Python3::Interpreter -B
-      "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/test_state_fields.py" "${state_tool}" ${state_args})
-    set_tests_properties(state-fields state-fields-mutations PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    # They read the sources with clang; the result is the same on every system.
+    if(NOT WIN32)
+      add_test(NAME state-fields COMMAND Python3::Interpreter -B "${state_tool}" ${state_args})
+      add_test(NAME state-fields-mutations COMMAND Python3::Interpreter -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/test_state_fields.py" "${state_tool}" ${state_args})
+      set_tests_properties(state-fields state-fields-mutations PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endif()
     if(RISCV_ESP32C3)
       riscv_test_program(_snapshot_elf esp32c3-snapshot.elf)
       add_test(NAME snapshot-esp32c3-clock COMMAND Python3::Interpreter -B

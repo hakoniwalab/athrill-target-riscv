@@ -339,6 +339,11 @@ ctest --test-dir build/riscv --output-on-failure
 ```
 
 Use `-DATHRILL_SOURCE_DIR=/path/to/athrill` for a non-sibling core checkout.
+`-DRISCV_DEVICE_TESTS=OFF` leaves out athrill-device's own tests.
+
+On Windows the compiler is [Zig](https://ziglang.org), with Ninja, a checkout of libyaml
+and the toolchain file of athrill-device: [the CI](.github/workflows/ctest.yml) has the
+commands. Not on Windows: `ATHRILL_ENABLE_JIT` (not tried) and GDB.
 The common `ATHRILL_ENABLE_EXDEV`, `ATHRILL_ENABLE_HAKONIWA`, and
 `ATHRILL_ENABLE_LTO` options are passed through to the core build.
 

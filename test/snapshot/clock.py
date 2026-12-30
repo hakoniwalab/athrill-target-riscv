@@ -3,11 +3,10 @@ import hashlib
 import json
 from pathlib import Path
 import struct
-import subprocess
 import sys
 import tempfile
 
-from run import compare
+from run import compare, console
 
 
 def cpu_part(path):
@@ -29,8 +28,7 @@ def main():
         machine = ["--machine", "-c1", "-m", memory, "-d", settings, "-t1600000", elf]
 
         def run(options):
-            return subprocess.run([exe, "--max-delay-usec", "1", *options, *machine],
-                                  cwd=work, capture_output=True, timeout=50)
+            return console.run([exe, "--max-delay-usec", "1", *options, *machine], cwd=work, timeout=50)
 
         saves = [arg for t in times for arg in ("--save", f"{t}us:{work / str(t)}")]
         original = run(saves)

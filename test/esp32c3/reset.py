@@ -1,9 +1,11 @@
 """Compare the console and final hart state across clock settings."""
 from pathlib import Path
 import re
-import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import console as console_output
 
 
 def main():
@@ -18,8 +20,7 @@ def main():
                                     f"DEBUG_FUNC_ENABLE_SKIP_CLOCK {skip}\n"
                                     f"DEVICE_CONFIG_DEVICE_TICK_SKIP {ticks}\n"
                                     f"DEBUG_FUNC_MAX_BATCH_CLOCKS {batch}\n")
-                result = subprocess.run([exe, "-c1", "-m", memory, "-d", settings, "-t1600000", elf],
-                                        capture_output=True, timeout=30)
+                result = console_output.run([exe, "-c1", "-m", memory, "-d", settings, "-t1600000", elf], timeout=30)
                 final = re.search(rb"^FINAL minstret=(\d+) .* priv=3 halt=1 .* mcause=0x0+$", result.stderr, re.M)
                 label = f"batch={batch} skip={skip} ticks={ticks}"
                 output = result.stdout.partition(b"DEBUG_FUNC_FT_LOG_SIZE=")[2].partition(b"\n")[2]
