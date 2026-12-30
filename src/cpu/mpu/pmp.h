@@ -20,6 +20,9 @@ static inline uint8 pmp_cfg(const TargetCoreType *core, unsigned index)
 }
 
 std_bool riscv_pmp_check(const TargetCoreType *core, uint64 addr, uint32 size, CpuMemoryAccessType access);
+#if CPU_CONFIG_XLEN == 32
+std_bool riscv_pmp_check_uncached(const TargetCoreType *core, uint64 addr, uint32 size, CpuMemoryAccessType access);
+#endif
 void riscv_raise_exception(TargetCoreType *core, RiscvReg cause, RiscvReg tval);
 void riscv_raise_interrupt(TargetCoreType *core, RiscvReg cause);
 #endif

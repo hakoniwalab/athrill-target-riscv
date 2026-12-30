@@ -50,7 +50,11 @@ static void pmp_table_build(TargetCoreType *core)
  * mode. Without an overlapping entry only Machine mode is allowed.
  * Every change of a PMP CSR advances pmp_epoch, which rebuilds the table.
  */
+#if CPU_CONFIG_XLEN == 32
+std_bool riscv_pmp_check_uncached(const TargetCoreType *core, uint64 addr, uint32 size, CpuMemoryAccessType access)
+#else
 std_bool riscv_pmp_check(const TargetCoreType *core, uint64 addr, uint32 size, CpuMemoryAccessType access)
+#endif
 {
     TargetCoreType *mutable_core = (TargetCoreType *)core;	/* the table is a cache */
     const RiscvPmpTable *table = &core->pmp_table;
@@ -102,6 +106,37 @@ std_bool riscv_pmp_check(const TargetCoreType *core, uint64 addr, uint32 size, C
 #endif
     return core->reg.privilege == RISCV_PRIV_M;
 }
+
+#if CPU_CONFIG_XLEN == 32
+std_bool riscv_pmp_check(const TargetCoreType *core, uint64 addr, uint32 size, CpuMemoryAccessType access)
+{
+    TargetCoreType *mutable_core = (TargetCoreType *)core;
+    RiscvPmpPage *page;
+    uint64 base = addr & ~0xfffULL;
+
+    if ((access != CpuMemoryAccess_READ && access != CpuMemoryAccess_WRITE) ||
+        size == 0U || addr > 0xffffffffULL || size > 4096U - (addr - base)) {
+        return riscv_pmp_check_uncached(core, addr, size, access);
+    }
+    page = access == CpuMemoryAccess_READ ? &mutable_core->pmp_read_page : &mutable_core->pmp_write_page;
+    if (!page->valid || page->base != base || page->epoch != core->pmp_epoch ||
+        page->privilege != core->reg.privilege) {
+        /*
+         * On ESP32-C3 an entry granting the page grants every part of it.
+         * In standard RISC-V the first overlap must cover the whole page,
+         * so it is also first for every part. With no overlap the Machine
+         * default applies throughout. Remember partial pages too, so only
+         * the actual access needs checking on the next visit.
+         */
+        page->allowed = riscv_pmp_check_uncached(core, base, 4096U, access);
+        page->base = (uint32)base;
+        page->epoch = core->pmp_epoch;
+        page->privilege = core->reg.privilege;
+        page->valid = TRUE;
+    }
+    return page->allowed || riscv_pmp_check_uncached(core, addr, size, access);
+}
+#endif
 
 void riscv_raise_exception(TargetCoreType *core, RiscvReg cause, RiscvReg tval)
 {
