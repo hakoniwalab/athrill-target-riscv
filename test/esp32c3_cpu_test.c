@@ -30,6 +30,14 @@ MpuAddressMapType mpu_address_map;
 static TargetCoreType *core;
 static unsigned failures;
 
+/* The memory map can load external devices, which this test has not. */
+void device_add_athrill_exdev(void *devp, void *region, void *library_handle)
+{
+	(void)devp;
+	(void)region;
+	(void)library_handle;
+}
+
 int cpu_config_get_core_id_num(void)
 {
 	return 1;
