@@ -4,6 +4,7 @@
 #include "std_cpu_ops.h"
 #include "mpu_types.h"
 #include "riscv_decode.h"
+#include "csr_rv32.h"
 #include "pmp.h"
 #include "intc.h"
 #include "device_access.h"
@@ -38,10 +39,17 @@ static void reset_core(TargetCoreType *core)
 	memset(core, 0, sizeof(*core));
 	core->core_id = id;
 	core->reg.privilege = RISCV_PRIV_M;
-	core->reg.csr.misa = (2ULL << 62) | (1ULL << ('I' - 'A')) | (1ULL << ('M' - 'A')) |
-	                     (1ULL << ('C' - 'A')) | (1ULL << ('F' - 'A'));
+#if CPU_CONFIG_XLEN == 32
+	core->reg.csr.misa = RISCV_MISA32;
+#if CPU_CONFIG_ESP32C3
+	riscv_esp32c3_reset(core);
+#endif
+#else
+	core->reg.csr.misa = (RiscvReg)((2ULL << 62) | (1ULL << ('I' - 'A')) | (1ULL << ('M' - 'A')) |
+	                     (1ULL << ('C' - 'A')) | (1ULL << ('F' - 'A')));
+#endif
 	if (CPU_CONFIG_ERBIUM_COMPAT) {
-		core->reg.csr.mstatus = 0x0000000a00001800ULL;
+		core->reg.csr.mstatus = (RiscvReg)0x0000000a00001800ULL;
 	}
 	core->reg.csr.mhartid = id;
 }
@@ -57,10 +65,10 @@ static void print_final_state(void)
 
 	fprintf(stderr, "FINAL minstret=%llu pc=0x%016llx ra=0x%016llx sp=0x%016llx priv=%u halt=%d"
 		" mstatus=0x%016llx mcause=0x%016llx\n",
-		(unsigned long long)core->internal_instret, (unsigned long long)core->reg.pc,
-		(unsigned long long)core->reg.x[1], (unsigned long long)core->reg.x[CPU_REG_SP],
+		(uint64)core->internal_instret, (uint64)core->reg.pc,
+		(uint64)core->reg.x[1], (uint64)core->reg.x[CPU_REG_SP],
 		(unsigned)core->reg.privilege, (int)core->is_halt,
-		(unsigned long long)core->reg.csr.mstatus, (unsigned long long)core->reg.csr.mcause);
+		(uint64)core->reg.csr.mstatus, (uint64)core->reg.csr.mcause);
 }
 
 void cpu_init(void)
@@ -105,11 +113,20 @@ static Std_ReturnType fetch(TargetCoreType *core, uint32 *instruction, uint8 *le
 	uint8 *p;
 	uint8 *upper;
 	uint16 lo;
+#if CPU_CONFIG_ESP32C3
+	/* TRM 3.3.1: the instruction bus cannot reach the lower address space. */
+	if (core->reg.pc < 0x40000000U) {
+		riscv_raise_exception(core, 1, core->reg.pc);
+		core->access_fault = TRUE;
+		return STD_E_OK;
+	}
+#else
 	if ((core->reg.pc & 1U) != 0) {
 		riscv_raise_exception(core, 0, core->reg.pc);
 		core->access_fault = TRUE;
 		return STD_E_OK;
 	}
+#endif
 	if (!riscv_pmp_check(core, core->reg.pc, 2, CpuMemoryAccess_EXEC)) {
 		riscv_raise_exception(core, 1, core->reg.pc);
 		core->access_fault = TRUE;
@@ -172,9 +189,16 @@ Std_ReturnType cpu_supply_clock(CoreIdType id)
 	std_bool cacheable;
 	int retired = RISCV_EXEC_TRAP;
 	uint32 interrupt_cause;
-	uint64 trace_pc = core->reg.pc;
+#if CPU_CONFIG_ESP32C3
+	/* TRM 1.4.2: ignore bit 0 before looking up the decoded instruction. */
+	core->reg.pc &= ~1U;
+#endif
+	RiscvReg trace_pc = core->reg.pc;
 	CpuRegisterType trace_registers;
 	uint32 trace_index;
+#if CPU_CONFIG_XLEN == 32
+	riscv_begin_count_rv32(core);
+#endif
 
 	/* The register snapshot is only needed to print the trace deltas. */
 	if (riscv_trace_enabled) {
@@ -237,16 +261,16 @@ clock_done:
 		/* clk is the virtual clock, so interrupt and task-switch times can be compared. */
 		printf("I hart=%u seq=%" PRIu64 " clk=%" PRIu64 " prv=%u pc=%016" PRIx64 " insn=%08x\n",
 		       (unsigned)id, riscv_trace_sequence++, cpuemu_get_clock(),
-		       (unsigned)core->reg.privilege, trace_pc, insn);
+		       (unsigned)core->reg.privilege, (uint64)trace_pc, insn);
 		for (trace_index = 1U; trace_index < 32U; trace_index++) {
 			if (core->reg.x[trace_index] != trace_registers.x[trace_index]) printf("X hart=%u reg=%u value=%016"
-				    PRIx64 "\n", (unsigned)id, trace_index, core->reg.x[trace_index]);
+				    PRIx64 "\n", (unsigned)id, trace_index, (uint64)core->reg.x[trace_index]);
 			if (core->reg.f[trace_index] != trace_registers.f[trace_index]) printf("F hart=%u reg=%u value=%016"
 				        PRIx64 "\n", (unsigned)id, trace_index, core->reg.f[trace_index]);
 		}
 		if (core->reg.f[0] != trace_registers.f[0]) printf("F hart=%u reg=0 value=%016" PRIx64 "\n",
 			        (unsigned)id, core->reg.f[0]);
-#define TRACE_CSR(number, member) if (core->reg.csr.member != trace_registers.csr.member) printf("C hart=%u csr=%03x value=%016" PRIx64 "\n", (unsigned)id, number, core->reg.csr.member)
+#define TRACE_CSR(number, member) if (core->reg.csr.member != trace_registers.csr.member) printf("C hart=%u csr=%03x value=%016" PRIx64 "\n", (unsigned)id, number, (uint64)core->reg.csr.member)
 		TRACE_CSR(0x300U, mstatus);
 		TRACE_CSR(0x301U, misa);
 		TRACE_CSR(0x304U, mie);
@@ -276,11 +300,15 @@ clock_done:
 		if (core->trace_store_valid) printf("W hart=%u addr=%016" PRIx64 " size=%u value=%016" PRIx64 "\n",
 			                                    (unsigned)id, core->trace_store_address, (unsigned)core->trace_store_size, core->trace_store_value);
 		if (core->reg.csr.mcause != trace_registers.csr.mcause) printf("T hart=%u cause=%016" PRIx64
-			        " tval=%016" PRIx64 " epc=%016" PRIx64 "\n", (unsigned)id, core->reg.csr.mcause,
-			        core->reg.csr.mtval, core->reg.csr.mepc);
+			        " tval=%016" PRIx64 " epc=%016" PRIx64 "\n", (unsigned)id, (uint64)core->reg.csr.mcause,
+			        (uint64)core->reg.csr.mtval, (uint64)core->reg.csr.mepc);
 	}
+#if CPU_CONFIG_XLEN == 32
+	riscv_count_rv32(core, 1U, retired == RISCV_EXEC_RETIRED);
+#else
 	core->internal_cycle++;
 	if (retired == RISCV_EXEC_RETIRED) core->internal_instret++;
+#endif
 	core->reg.x[0] = 0;
 	virtual_cpu.cores[id].elaps++;
 	return STD_E_OK;
@@ -326,6 +354,9 @@ static inline std_bool execute_cached(TargetCoreType *core, CoreIdType id)
 	RiscvDecodedInsn *decoded;
 	uint64 pc = core->reg.pc;
 	int retired;
+#if CPU_CONFIG_XLEN == 32
+	riscv_begin_count_rv32(core);
+#endif
 
 	if (intc_interrupt_takeable(core)) {
 		return FALSE;
@@ -339,10 +370,14 @@ static inline std_bool execute_cached(TargetCoreType *core, CoreIdType id)
 	if (core->reg.pc == pc) {
 		athrill_idle_spin_halt_after_execute(id, pc);
 	}
+#if CPU_CONFIG_XLEN == 32
+	riscv_count_rv32(core, 1U, retired == RISCV_EXEC_RETIRED);
+#else
 	core->internal_cycle++;
 	if (retired == RISCV_EXEC_RETIRED) {
 		core->internal_instret++;
 	}
+#endif
 	core->reg.x[0] = 0;
 	virtual_cpu.cores[id].elaps++;
 	return TRUE;
@@ -419,6 +454,9 @@ static inline uint64 execute_block(TargetCoreType *core, CoreIdType id, uint64 b
 	uint64 done = 0U;
 	uint64 trapped = 0U;
 	int retired;
+#if CPU_CONFIG_XLEN == 32
+	riscv_begin_count_rv32(core);
+#endif
 
 	if (intc_interrupt_takeable(core)) {
 		return 0U;
@@ -466,8 +504,12 @@ static inline uint64 execute_block(TargetCoreType *core, CoreIdType id, uint64 b
 		}
 		entry += entry->length >> 1U;
 	}
+#if CPU_CONFIG_XLEN == 32
+	riscv_count_rv32(core, done, done - trapped);
+#else
 	core->internal_cycle += done;
 	core->internal_instret += done - trapped;
+#endif
 	if (athrill_idle_spin_halt_idle_ready(id)) {
 		virtual_cpu.cores[id].elaps += done;
 		return done;
@@ -478,16 +520,24 @@ static inline uint64 execute_block(TargetCoreType *core, CoreIdType id, uint64 b
 	if (core->reg.pc == entry->pc) {
 		athrill_idle_spin_halt_after_execute(id, entry->pc);
 	}
+#if CPU_CONFIG_XLEN == 32
+	riscv_count_rv32(core, 1U, retired == RISCV_EXEC_RETIRED);
+#else
 	core->internal_cycle++;
 	if (retired == RISCV_EXEC_RETIRED) {
 		core->internal_instret++;
 	}
+#endif
 	core->reg.x[0] = 0;
 	virtual_cpu.cores[id].elaps += done;
 	return done;
 ended:
+#if CPU_CONFIG_XLEN == 32
+	riscv_count_rv32(core, done, done - trapped);
+#else
 	core->internal_cycle += done;
 	core->internal_instret += done - trapped;
+#endif
 	virtual_cpu.cores[id].elaps += done;
 	return done;
 }

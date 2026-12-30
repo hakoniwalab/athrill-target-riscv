@@ -3,7 +3,7 @@
 static int write_result(
 	TargetCoreType *core,
 	const RiscvDecodedInsn *decoded,
-	uint64 result)
+	RiscvReg result)
 {
 	if (decoded->rd != 0U) {
 		core->reg.x[decoded->rd] = result;
@@ -16,7 +16,7 @@ static int write_result(
 		TargetCoreType *core, \
 		const RiscvDecodedInsn *decoded) \
 	{ \
-		uint64 result; \
+		RiscvReg result; \
 		result = core->reg.x[decoded->rs1] operation decoded->immediate; \
 		return write_result(core, decoded, result); \
 	}
@@ -26,7 +26,7 @@ static int write_result(
 		TargetCoreType *core, \
 		const RiscvDecodedInsn *decoded) \
 	{ \
-		uint64 result; \
+		RiscvReg result; \
 		result = core->reg.x[decoded->rs1] operation \
 			core->reg.x[decoded->rs2]; \
 		return write_result(core, decoded, result); \

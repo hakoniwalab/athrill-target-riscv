@@ -1,0 +1,21 @@
+#!/bin/sh
+#
+# Build the ESP32-C3 test program. The compiler has to know RV32IMC:
+#   test/esp32c3/build.sh OUTPUT.elf                    (riscv64-unknown-elf-gcc)
+#   CC="clang --target=riscv32-unknown-elf" LD=ld.lld test/esp32c3/build.sh OUTPUT.elf
+set -eu
+
+if [ "$#" -ne 1 ]; then
+	echo "usage: $0 OUTPUT.elf" >&2
+	exit 2
+fi
+here=$(cd "$(dirname "$0")" && pwd)
+cc=${CC:-riscv64-unknown-elf-gcc}
+ld=${LD:-riscv64-unknown-elf-ld}
+flags="-march=rv32imc_zicsr_zifencei -mabi=ilp32 -mno-relax -O2 -ffreestanding -fno-builtin -Wall -Wextra"
+
+# $cc and $flags are several words each.
+$cc $flags -c "$here/start.S" -o "$1.start.o"
+$cc $flags -c "$here/uart_test.c" -o "$1.main.o"
+$ld -m elf32lriscv -static -T "$here/link.ld" "$1.start.o" "$1.main.o" -o "$1"
+rm "$1.start.o" "$1.main.o"

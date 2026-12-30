@@ -1,6 +1,7 @@
 #include "op_exec.h"
 
 #include "cpu_config.h"
+#include "csr_rv32.h"
 #include "pmp.h"
 
 int op_exec_fence(TargetCoreType *core, const RiscvDecodedInsn *decoded)
@@ -24,7 +25,7 @@ int op_exec_fence_i(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 int op_exec_ecall(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
 	(void)decoded;
-	riscv_raise_exception(core, CAUSE_ECALL_FROM_USER + (uint64)core->reg.privilege, 0U);
+	riscv_raise_exception(core, CAUSE_ECALL_FROM_USER + (RiscvReg)core->reg.privilege, 0U);
 	return RISCV_EXEC_TRAP;
 }
 
@@ -37,21 +38,31 @@ int op_exec_ebreak(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 
 int op_exec_mret(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint64 status = core->reg.csr.mstatus;
-	uint64 target = core->reg.csr.mepc;
+	RiscvReg status = core->reg.csr.mstatus;
+	RiscvReg target = core->reg.csr.mepc;
 
 	if (core->reg.privilege != RISCV_PRIV_M) {
 		riscv_raise_exception(core, 2U, decoded->instruction);
 		return RISCV_EXEC_TRAP;
 	}
+#if CPU_CONFIG_ESP32C3
+	target &= ~1U;
+#else
 	if ((target & 1U) != 0U) {
 		riscv_raise_exception(core, 0U, target);
 		return RISCV_EXEC_TRAP;
 	}
+#endif
 	core->reg.privilege = (RiscvPrivilege)((status >> 11U) & 3U);
 	status &= ~(1ULL << 3U);
 	status |= ((status >> 7U) & 1U) << 3U;
+#if CPU_CONFIG_ESP32C3
+	/* TRM 1.5.2 and 1.7.5: pop both enables and clear the saved bits. */
+	status &= ~(1U << 7U);
+	core->reg.csr.tcontrol = (core->reg.csr.tcontrol & 0x80U) >> 4U;
+#else
 	status |= 1ULL << 7U;
+#endif
 	status &= ~(3ULL << 11U);
 	core->reg.csr.mstatus = status;
 	core->reg.pc = target;
@@ -60,13 +71,19 @@ int op_exec_mret(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 
 int op_exec_wfi(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
+#if CPU_CONFIG_XLEN == 32
+	if (core->reg.privilege == RISCV_PRIV_U && (core->reg.csr.mstatus & RISCV_MSTATUS_TW) != 0U) {
+		riscv_raise_exception(core, 2U, decoded->instruction);
+		return RISCV_EXEC_TRAP;
+	}
+#endif
 	if ((core->reg.csr.mip & core->reg.csr.mie) == 0U) {
 		core->is_halt = TRUE;
 	}
 	return op_exec_advance(core, decoded);
 }
 
-static uint64 *csr_pointer(TargetCoreType *core, uint32 number)
+static RiscvReg *csr_pointer(TargetCoreType *core, uint32 number)
 {
 	if ((number >= 0x3b0U) && (number <= 0x3bfU)) {
 		return &core->reg.csr.pmpaddr[number - 0x3b0U];
@@ -131,7 +148,7 @@ static uint64 *csr_pointer(TargetCoreType *core, uint32 number)
 
 static void normalize_mstatus(TargetCoreType *core)
 {
-	uint64 status = core->reg.csr.mstatus;
+	RiscvReg status = core->reg.csr.mstatus;
 
 	if (!CPU_CONFIG_ERBIUM_COMPAT) {
 		return;
@@ -154,7 +171,7 @@ static void normalize_mstatus(TargetCoreType *core)
 static std_bool fp_csr_access(
 	TargetCoreType *core,
 	uint32 number,
-	uint64 *value,
+	RiscvReg *value,
 	std_bool write)
 {
 	uint32 mask;
@@ -196,11 +213,13 @@ static int execute_csr(
 	uint32 operation,
 	std_bool immediate)
 {
+	if (CPU_CONFIG_XLEN == 32) return riscv_execute_csr32(core, decoded, operation, immediate);
+
 	uint32 number = decoded->instruction >> 20U;
-	uint64 *pointer = csr_pointer(core, number);
-	uint64 source;
-	uint64 old;
-	uint64 value;
+	RiscvReg *pointer = csr_pointer(core, number);
+	RiscvReg source;
+	RiscvReg old;
+	RiscvReg value;
 	std_bool user_counter;
 	std_bool counter;
 	std_bool write;

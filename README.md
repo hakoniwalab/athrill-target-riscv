@@ -27,6 +27,11 @@ common Athrill options, memory map, and core parameters.
 - **ISA:** RV64IMFC with Zicsr and Zifencei; Machine and User mode
   (`ecall`, `ebreak`, `mret`, `wfi`); 16 PMP entries (OFF, TOR, NA4, NAPOT).
   Supervisor CSRs are stored but Supervisor mode is not used yet.
+- **RV32** (`-DRISCV_XLEN=32`, a build of its own): a plain RV32IMC hart with
+  Zicsr, Zifencei and Zicntr without `time`, Machine and User mode and 16 PMP
+  entries, without FPU, JIT or a board so far. Misaligned loads and stores
+  trap, `mstatus.MPRV` reads 0, and the CSRs are in
+  `src/cpu/cpu_exec/csr_rv32.c`. The RV64 build does not contain this code.
 - **Erbium behaviour** (default, `-DRISCV_ERBIUM_COMPAT=ON`): misaligned scalar
   loads/stores are allowed, cycle/retired-instruction CSRs read 0, and
   `fence.i`, `fdiv.s`, `fsqrt.s` and the 64-bit FP conversions raise the
@@ -56,6 +61,26 @@ common Athrill options, memory map, and core parameters.
   conditional branches not taken) execute as one block without
   per-instruction checks; a store into a block's code
   drops it. Results and clocks are the same as one instruction at a time.
+
+## ESP32-C3 CPU
+
+Build with `-DRISCV_XLEN=32 -DRISCV_ESP32C3=ON` to select the ESP32-C3 hart.
+The option defaults to off. In `memory.txt`, map both addresses of each
+internal memory you use. SRAM 1 (384 KiB) starts at `0x3fc80000` and
+`0x40380000`. ROM 1 (128 KiB) starts at `0x3ff00000` and `0x40040000`.
+Each data-bus range needs its own region. The instruction-bus region can
+include ROM 0. The two addresses share the loaded bytes.
+
+Triggers never fire. The performance counter counts only CYCLE and INST.
+Interrupts are absent, so `wfi` waits indefinitely. The CPU GPIO CSRs have
+no pin connections and input reads zero. The emulator accepts accesses
+through the instruction bus that are narrower than a word or lack word
+alignment. The chip requires aligned word accesses there.
+
+The board is `boards/esp32c3` of athrill-device: so far only the UARTs, so
+ESP-IDF programs do not start yet. `test/esp32c3/build.sh
+<build>/firmware/esp32c3-uart-test.elf` builds a small program without the
+ROM and ESP-IDF. After it CMake registers the test `firmware-esp32c3-uart`.
 
 ## Faster: a block JIT
 
@@ -126,7 +151,9 @@ riscv-opcodes license. Do not edit the generated files.
 decoder against GNU objdump, whose RISC-V opcode tables are independent of
 riscv-opcodes: sampled 32-bit words of every enabled instruction plus random
 words, and all 16-bit compressed encodings with their expansion. It needs
-the Docker toolchain image.
+the Docker toolchain image, or LLVM's tools with `--llvm-objdump PATH`
+(`--xlen 32` for the RV32 tables). With `-DLLVM_OBJDUMP_PATH=<directory>` it
+is the CTest `decoder-crosscheck-llvm`.
 
 ## Tests
 
@@ -158,6 +185,24 @@ expects the builtin-app list. `-DRISCV_ERBIUM_COMPAT=OFF` builds the
 standard RV64 behaviour (only the standard FP self-test applies).
 
 riscv-tests can be run with `test/run-riscv-tests.sh <athrill3> <riscv-tests/isa>`.
+
+`tools/compare_sail_trace.py` runs a program on Athrill and on the
+[Sail RISC-V model](https://github.com/riscv/sail-riscv) (tried with release
+0.17.1) and compares PC, privilege, registers, stores, traps and CSRs after every
+instruction, up to the store to `tohost`:
+
+```sh
+S=/path/to/sail-riscv
+tools/compare_sail_trace.py --athrill build32/athrill3 --sail $S/bin/sail_riscv_sim \
+  --sail-config $S/share/sail-riscv/config/rv32d_v128_e32.json \
+  --sail-override test/sail/rv32imc.json rv32ui-p-add
+```
+
+`test/sail/rv32imc.json` sets Sail to what the RV32 build implements.
+`tools/random_rv_program.py` writes random I, M and C programs for it (riscv-tests
+environment). They end with a checksum of all registers and memory in `ra` and
+`sp`, which Athrill prints when it ends: a run without a trace, which uses the
+faster execution paths, must print the same values as the traced run.
 
 ## Checkout and build
 

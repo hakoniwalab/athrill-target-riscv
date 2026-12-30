@@ -6,16 +6,16 @@ int op_exec_advance(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 	return RISCV_EXEC_RETIRED;
 }
 
-uint64 op_exec_sign_extend(uint64 value, uint32 width)
+RiscvReg op_exec_sign_extend(RiscvReg value, uint32 width)
 {
-	uint32 shift = 64U - width;
+	uint32 shift = CPU_CONFIG_XLEN - width;
 
-	return (uint64)((sint64)(value << shift) >> shift);
+	return (RiscvReg)((RiscvSreg)(value << shift) >> shift);
 }
 
-uint64 op_exec_sign_extend_word(uint32 value)
+RiscvReg op_exec_sign_extend_word(uint32 value)
 {
-	return (uint64)(sint64)(sint32)value;
+	return (RiscvReg)(RiscvSreg)(sint32)value;
 }
 
 int op_exec_discard(TargetCoreType *core, const RiscvDecodedInsn *decoded)

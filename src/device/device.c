@@ -12,6 +12,9 @@
 #include "device_access.h"
 #include "std_device_ops.h"
 #include "device_tree.h"
+#if CPU_CONFIG_ESP32C3
+#include "esp32c3_memory.h"
+#endif
 #ifdef EXDEV_ENABLE
 #include "athrill_device.h"
 #endif
@@ -27,6 +30,9 @@ void device_init(CpuType *cpu, DeviceClockType *clock)
 {
 	char *rx_file = NULL;
 
+#if CPU_CONFIG_ESP32C3
+	esp32c3_memory_init();
+#endif
 	(void)cpu;
 	(void)cpuemu_get_devcfg_value("DEBUG_FUNC_RISCV_TRACE",
 	                              &riscv_trace_enabled);

@@ -8,11 +8,11 @@ static sint16 decode_heads[RISCV_OPCODE_COUNT][RISCV_FUNCT3_COUNT];
 static sint16 decode_links[128];
 static int decode_initialized;
 
-static uint64 sign_extend(uint64 value, uint32 width)
+static RiscvReg sign_extend(RiscvReg value, uint32 width)
 {
-	uint32 shift = 64U - width;
+	uint32 shift = CPU_CONFIG_XLEN - width;
 
-	return (uint64)((sint64)(value << shift) >> shift);
+	return (RiscvReg)((RiscvSreg)(value << shift) >> shift);
 }
 
 static uint32 compressed_register(
@@ -124,9 +124,9 @@ std_bool riscv_expand_compressed(uint16 instruction, uint32 *expanded)
 	return FALSE;
 }
 
-static uint64 decode_immediate(uint32 instruction, uint8 kind)
+static RiscvReg decode_immediate(uint32 instruction, uint8 kind)
 {
-	uint64 value;
+	RiscvReg value;
 
 	switch (kind) {
 	case RISCV_IMMEDIATE_I:
@@ -137,7 +137,7 @@ static uint64 decode_immediate(uint32 instruction, uint8 kind)
 		value |= (instruction >> 7U) & 31U;
 		return sign_extend(value, 12U);
 	case RISCV_IMMEDIATE_B:
-		value = ((uint64)instruction >> 31U) << 12U;
+		value = ((RiscvReg)instruction >> 31U) << 12U;
 		value |= ((instruction >> 7U) & 1U) << 11U;
 		value |= ((instruction >> 25U) & 63U) << 5U;
 		value |= ((instruction >> 8U) & 15U) << 1U;
@@ -146,7 +146,7 @@ static uint64 decode_immediate(uint32 instruction, uint8 kind)
 		value = instruction & 0xfffff000U;
 		return sign_extend(value, 32U);
 	case RISCV_IMMEDIATE_J:
-		value = ((uint64)instruction >> 31U) << 20U;
+		value = ((RiscvReg)instruction >> 31U) << 20U;
 		value |= instruction & 0x000ff000U;
 		value |= ((instruction >> 20U) & 1U) << 11U;
 		value |= ((instruction >> 21U) & 1023U) << 1U;
@@ -274,8 +274,7 @@ std_bool riscv_decode_fill(
 RiscvDecodedInsn *riscv_decode_slot(TargetCoreType *core, uint64 pc)
 {
 	uint64 base = pc & ~((1ULL << RISCV_DECODE_PAGE_SHIFT) - 1U);
-	RiscvDecodePage **slot =
-		&core->decode_pages[(pc >> RISCV_DECODE_PAGE_SHIFT) & (RISCV_DECODE_DIRECTORY_SIZE - 1U)];
+	RiscvDecodePage **slot = &core->decode_pages[riscv_decode_page_index(pc)];
 
 	if ((*slot == NULL) || ((*slot)->base != base)) {
 #ifdef ATHRILL_ENABLE_JIT
@@ -347,3 +346,80 @@ void riscv_decode_cache_invalidate_pages(
 		}
 	}
 }
+
+#if CPU_CONFIG_ESP32C3
+static std_bool invalidate_range(TargetCoreType *core, uint64 start, uint64 end)
+{
+	/* A 4-byte instruction can reach into the range from the previous page. */
+	uint64 first = (start >= 3U) ? start - 3U : 0U;
+	uint64 first_page = first >> RISCV_DECODE_PAGE_SHIFT;
+	uint64 last_page = (end - 1U) >> RISCV_DECODE_PAGE_SHIFT;
+	uint64 count = last_page - first_page + 1U;
+	std_bool scan_directory = count > RISCV_DECODE_DIRECTORY_SIZE;
+	std_bool changed = FALSE;
+	uint64 i;
+
+	if (scan_directory) {
+		count = RISCV_DECODE_DIRECTORY_SIZE;
+	}
+	for (i = 0U; i < count; i++) {
+		RiscvDecodePage *page;
+		std_bool dropped = FALSE;
+		uint32 j;
+
+		page = scan_directory ? core->decode_pages[i] :
+			riscv_decode_page(core, (first_page + i) << RISCV_DECODE_PAGE_SHIFT);
+		if (page == NULL || page->base >= end || page->base + (1ULL << RISCV_DECODE_PAGE_SHIFT) <= first) {
+			continue;
+		}
+		for (j = 0U; j < RISCV_DECODE_PAGE_ENTRIES; j++) {
+			RiscvDecodedInsn *entry = &page->entries[j];
+
+			if (entry->valid && entry->pc < end && (uint64)entry->pc + entry->length > start) {
+				entry->valid = 0U;
+				dropped = TRUE;
+			}
+		}
+		if (dropped) {
+			/* The core may still be executing an instruction on this page. */
+			page->generation++;
+			changed = TRUE;
+		}
+	}
+	return changed;
+}
+
+void riscv_code_range_changed(TargetCoreType *core, uint32 address, uint32 size)
+{
+	const uint64 data_end = ESP32C3_SRAM1_DATA + ESP32C3_SRAM1_SIZE;
+	const uint64 offset = ESP32C3_SRAM1_CODE - ESP32C3_SRAM1_DATA;
+	uint64 start = address;
+	uint64 end = start + size;
+	std_bool changed = FALSE;
+
+	if (size == 0U) {
+		return;
+	}
+	/* TRM 3.3.2: only the part in SRAM 1 moves to the instruction bus. */
+	if (start < data_end && end > ESP32C3_SRAM1_DATA) {
+		if (start < ESP32C3_SRAM1_DATA) {
+			changed = invalidate_range(core, start, ESP32C3_SRAM1_DATA);
+			start = ESP32C3_SRAM1_DATA;
+		}
+		if (end > data_end) {
+			changed |= invalidate_range(core, data_end, end);
+			end = data_end;
+		}
+		start += offset;
+		end += offset;
+	}
+	changed |= invalidate_range(core, start, end);
+#ifdef ATHRILL_ENABLE_JIT
+	if (changed) {
+		riscv_jit_code_changed();
+	}
+#else
+	(void)changed;
+#endif
+}
+#endif

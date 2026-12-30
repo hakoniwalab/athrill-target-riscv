@@ -1,15 +1,27 @@
 #include "intc.h"
+#include "csr_rv32.h"
 
 void intc_set_local_interrupt(CoreIdType core_id, uint32 cause, std_bool level)
 {
+#if CPU_CONFIG_ESP32C3
+	/* TRM 1.5.2: the interrupt controller replaces mie and mip. */
+	(void)core_id;
+	(void)cause;
+	(void)level;
+#else
 	TargetCoreType *core;
-	uint64 mask;
+	RiscvReg mask;
 
-	if ((core_id >= CPU_CONFIG_CORE_NUM) || (cause >= 64U)) {
+	if ((core_id >= CPU_CONFIG_CORE_NUM) || (cause >= CPU_CONFIG_XLEN)) {
 		return;
 	}
 	core = &virtual_cpu.cores[core_id].core;
-	mask = 1ULL << cause;
+	mask = (RiscvReg)1U << cause;
+#if CPU_CONFIG_XLEN == 32
+	if ((mask & RISCV_MACHINE_INTERRUPTS) == 0U) {
+		return;
+	}
+#endif
 	if (level) {
 		core->reg.csr.mip |= mask;
 	} else {
@@ -18,6 +30,7 @@ void intc_set_local_interrupt(CoreIdType core_id, uint32 cause, std_bool level)
 	if ((core->reg.csr.mip & core->reg.csr.mie) != 0U) {
 		core->is_halt = FALSE;
 	}
+#endif
 }
 
 void intc_cpu_trigger_interrupt(CoreIdType core_id, int intno)
@@ -29,13 +42,17 @@ void intc_cpu_trigger_interrupt(CoreIdType core_id, int intno)
 
 std_bool intc_take_interrupt(TargetCoreType *core, uint32 *cause)
 {
-	uint64 pending = core->reg.csr.mip & core->reg.csr.mie;
+	RiscvReg pending = core->reg.csr.mip & core->reg.csr.mie;
 
 	if (!intc_interrupt_takeable(core)) {
 		return FALSE;
 	}
 	if ((pending & (1ULL << 11U)) != 0U) {
 		*cause = 11U;
+#if CPU_CONFIG_XLEN == 32
+	} else if ((pending & (1U << 3U)) != 0U) {
+		*cause = 3U;
+#endif
 	} else if ((pending & (1ULL << 7U)) != 0U) {
 		*cause = 7U;
 	} else {

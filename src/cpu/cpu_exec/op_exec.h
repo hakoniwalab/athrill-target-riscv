@@ -120,8 +120,8 @@ OP_EXEC(li);
 OP_EXEC(mv);
 
 int op_exec_advance(TargetCoreType *core, const RiscvDecodedInsn *decoded);
-int op_exec_memory_fault(TargetCoreType *core, uint64 address, uint64 cause);
-uint64 op_exec_sign_extend(uint64 value, uint32 width);
-uint64 op_exec_sign_extend_word(uint32 value);
+int op_exec_memory_fault(TargetCoreType *core, RiscvReg address, RiscvReg cause);
+RiscvReg op_exec_sign_extend(RiscvReg value, uint32 width);
+RiscvReg op_exec_sign_extend_word(uint32 value);
 
 #endif

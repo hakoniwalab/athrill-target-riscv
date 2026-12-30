@@ -5,7 +5,7 @@
 #include "cpu_config.h"
 #include "pmp.h"
 
-int op_exec_memory_fault(TargetCoreType *core, uint64 address, uint64 cause)
+int op_exec_memory_fault(TargetCoreType *core, RiscvReg address, RiscvReg cause)
 {
 	riscv_raise_exception(core, cause, address);
 	core->access_fault = TRUE;
@@ -18,8 +18,8 @@ static inline int load_value(
 	uint32 width,
 	std_bool sign_extend)
 {
-	uint64 address = core->reg.x[decoded->rs1] + decoded->immediate;
-	uint64 value = 0U;
+	uint64 address = (RiscvReg)(core->reg.x[decoded->rs1] + decoded->immediate);
+	RiscvReg value = 0U;
 	uint32 low;
 	uint32 high;
 	uint32 index;
@@ -34,14 +34,14 @@ static inline int load_value(
 		}
 		pointer = op_exec_memory_pointer(core, address, width, FALSE);
 	}
-	if (((address & (width - 1U)) != 0U) && !CPU_CONFIG_ERBIUM_COMPAT) {
+	if (((address & (width - 1U)) != 0U) && !CPU_CONFIG_MISALIGNED_DATA) {
 		return op_exec_memory_fault(core, address, 4U);
 	}
 	if (pointer != NULL) {
 		value = op_exec_memory_read(pointer, width);
 	}
-	else if (((address & (width - 1U)) != 0U) && CPU_CONFIG_ERBIUM_COMPAT) {
-		/* Erbium accepts unaligned accesses one byte at a time. */
+	else if (((address & (width - 1U)) != 0U) && CPU_CONFIG_MISALIGNED_DATA) {
+		/* A misaligned access can span regions (ESP32-C3 TRM 1.4.2). */
 		for (index = 0U; index < width; index++) {
 			if (bus_get_data8(core->core_id, address + index, &byte) !=
 				STD_E_OK) {

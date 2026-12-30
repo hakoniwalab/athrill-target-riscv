@@ -3,7 +3,7 @@
 static int write_result(
 	TargetCoreType *core,
 	const RiscvDecodedInsn *decoded,
-	uint64 result)
+	RiscvReg result)
 {
 	if (decoded->rd != 0U) {
 		core->reg.x[decoded->rd] = result;
@@ -13,7 +13,7 @@ static int write_result(
 
 int op_exec_mul(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint64 result;
+	RiscvReg result;
 
 	result = core->reg.x[decoded->rs1] * core->reg.x[decoded->rs2];
 	return write_result(core, decoded, result);
@@ -21,56 +21,56 @@ int op_exec_mul(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 
 int op_exec_mulh(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	__int128 left = (sint64)core->reg.x[decoded->rs1];
-	__int128 right = (sint64)core->reg.x[decoded->rs2];
-	uint64 result = (uint64)((left * right) >> 64);
+	RiscvWide left = (RiscvSreg)core->reg.x[decoded->rs1];
+	RiscvWide right = (RiscvSreg)core->reg.x[decoded->rs2];
+	RiscvReg result = (RiscvReg)((left * right) >> CPU_CONFIG_XLEN);
 
 	return write_result(core, decoded, result);
 }
 
 int op_exec_mulhsu(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	__int128 left = (sint64)core->reg.x[decoded->rs1];
-	unsigned __int128 right = core->reg.x[decoded->rs2];
-	uint64 result = (uint64)((left * right) >> 64);
+	RiscvWide left = (RiscvSreg)core->reg.x[decoded->rs1];
+	RiscvUwide right = core->reg.x[decoded->rs2];
+	RiscvReg result = (RiscvReg)((left * right) >> CPU_CONFIG_XLEN);
 
 	return write_result(core, decoded, result);
 }
 
 int op_exec_mulhu(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	unsigned __int128 left = core->reg.x[decoded->rs1];
-	unsigned __int128 right = core->reg.x[decoded->rs2];
-	uint64 result = (uint64)((left * right) >> 64);
+	RiscvUwide left = core->reg.x[decoded->rs1];
+	RiscvUwide right = core->reg.x[decoded->rs2];
+	RiscvReg result = (RiscvReg)((left * right) >> CPU_CONFIG_XLEN);
 
 	return write_result(core, decoded, result);
 }
 
 int op_exec_div(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint64 dividend = core->reg.x[decoded->rs1];
-	uint64 divisor = core->reg.x[decoded->rs2];
-	uint64 result;
+	RiscvReg dividend = core->reg.x[decoded->rs1];
+	RiscvReg divisor = core->reg.x[decoded->rs2];
+	RiscvReg result;
 
 	/* Division by zero returns all ones; signed overflow returns dividend. */
 	if (divisor == 0U) {
-		result = ~0ULL;
+		result = ~(RiscvReg)0U;
 	}
-	else if ((dividend == 0x8000000000000000ULL) &&
-		(divisor == ~0ULL)) {
+	else if ((dividend == RISCV_XLEN_MIN) &&
+		(divisor == ~(RiscvReg)0U)) {
 		result = dividend;
 	}
 	else {
-		result = (uint64)((sint64)dividend / (sint64)divisor);
+		result = (RiscvReg)((RiscvSreg)dividend / (RiscvSreg)divisor);
 	}
 	return write_result(core, decoded, result);
 }
 
 int op_exec_divu(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint64 dividend = core->reg.x[decoded->rs1];
-	uint64 divisor = core->reg.x[decoded->rs2];
-	uint64 result = ~0ULL;
+	RiscvReg dividend = core->reg.x[decoded->rs1];
+	RiscvReg divisor = core->reg.x[decoded->rs2];
+	RiscvReg result = ~(RiscvReg)0U;
 
 	if (divisor != 0U) {
 		result = dividend / divisor;
@@ -80,29 +80,29 @@ int op_exec_divu(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 
 int op_exec_rem(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint64 dividend = core->reg.x[decoded->rs1];
-	uint64 divisor = core->reg.x[decoded->rs2];
-	uint64 result;
+	RiscvReg dividend = core->reg.x[decoded->rs1];
+	RiscvReg divisor = core->reg.x[decoded->rs2];
+	RiscvReg result;
 
 	/* A zero divisor returns the dividend; signed overflow returns zero. */
 	if (divisor == 0U) {
 		result = dividend;
 	}
-	else if ((dividend == 0x8000000000000000ULL) &&
-		(divisor == ~0ULL)) {
+	else if ((dividend == RISCV_XLEN_MIN) &&
+		(divisor == ~(RiscvReg)0U)) {
 		result = 0U;
 	}
 	else {
-		result = (uint64)((sint64)dividend % (sint64)divisor);
+		result = (RiscvReg)((RiscvSreg)dividend % (RiscvSreg)divisor);
 	}
 	return write_result(core, decoded, result);
 }
 
 int op_exec_remu(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint64 dividend = core->reg.x[decoded->rs1];
-	uint64 divisor = core->reg.x[decoded->rs2];
-	uint64 result = dividend;
+	RiscvReg dividend = core->reg.x[decoded->rs1];
+	RiscvReg divisor = core->reg.x[decoded->rs2];
+	RiscvReg result = dividend;
 
 	if (divisor != 0U) {
 		result = dividend % divisor;

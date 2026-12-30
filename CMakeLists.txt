@@ -12,7 +12,29 @@ find_package(Threads REQUIRED)
 
 set(ATHRILL_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../athrill" CACHE PATH "Athrill core checkout")
 get_filename_component(ATHRILL_SOURCE_DIR "${ATHRILL_SOURCE_DIR}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-set(ATHRILL_ADDRESS_WIDTH 64 CACHE STRING "Athrill bus address width" FORCE)
+set(RISCV_XLEN 64 CACHE STRING "RISC-V register width")
+set_property(CACHE RISCV_XLEN PROPERTY STRINGS 32 64)
+if(NOT RISCV_XLEN STREQUAL "32" AND NOT RISCV_XLEN STREQUAL "64")
+  message(FATAL_ERROR "RISCV_XLEN must be 32 or 64 (got: ${RISCV_XLEN})")
+endif()
+set(ATHRILL_ADDRESS_WIDTH ${RISCV_XLEN} CACHE STRING "Athrill bus address width" FORCE)
+add_compile_definitions(CPU_CONFIG_XLEN=${RISCV_XLEN})
+if(RISCV_XLEN STREQUAL "32")
+  set(_riscv_erbium_default OFF)
+  if(ATHRILL_ENABLE_JIT)
+    message(FATAL_ERROR "ATHRILL_ENABLE_JIT is not supported for RV32 yet")
+  endif()
+else()
+  set(_riscv_erbium_default ON)
+endif()
+option(RISCV_ERBIUM_COMPAT "Model AIFoundry Erbium behaviour (OFF: standard RV64)" ${_riscv_erbium_default})
+option(RISCV_ESP32C3 "Model the ESP32-C3 CPU and internal memory" OFF)
+if(RISCV_ESP32C3 AND NOT RISCV_XLEN STREQUAL "32")
+  message(FATAL_ERROR "RISCV_ESP32C3 requires RV32")
+endif()
+if(RISCV_XLEN STREQUAL "32" AND RISCV_ERBIUM_COMPAT)
+  message(FATAL_ERROR "RISCV_ERBIUM_COMPAT requires RV64")
+endif()
 # GDB remote debugging (athrill3 -g<port>): on when the core's GDB RSP server
 # sends a target description and takes 64-bit addresses (toppers/athrill#85,
 # #86) and the host has POSIX sockets.
@@ -43,7 +65,6 @@ if(NOT EXISTS "${ATHRILL_DEVICE_DIR}/include/athrill_device_if.h")
 endif()
 add_subdirectory("${ATHRILL_DEVICE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/athrill-device")
 option(ATHRILL_ENABLE_EXDEV "Enable external device loading" ON)
-option(RISCV_ERBIUM_COMPAT "Model AIFoundry Erbium behaviour (OFF: standard RV64)" ON)
 # Batched execution in the core's background loop: up to this many clocks
 # without a device tick while no device event is due (see cpuemu.cpp).
 add_compile_definitions(ATHRILL_TARGET_BATCH_CLOCKS=1024U)
@@ -52,6 +73,7 @@ if(RISCV_ERBIUM_COMPAT)
 else()
   add_compile_definitions(CPU_CONFIG_ERBIUM_COMPAT=0)
 endif()
+add_compile_definitions(CPU_CONFIG_ESP32C3=$<BOOL:${RISCV_ESP32C3}>)
 
 add_library(athrill_riscv_config INTERFACE)
 target_compile_definitions(athrill_riscv_config INTERFACE
@@ -87,13 +109,31 @@ add_library(athrill_cui STATIC ${ATHRILL_CUI_SOURCES})
 target_include_directories(athrill_cui PRIVATE "${ATHRILL_SRC_DIR}/debugger/executor/concrete_executor/target")
 riscv_target(athrill_cui)
 
+if(RISCV_XLEN STREQUAL "32")
+  set(RISCV_ISA IMC)
+  set(RISCV_TABLE_SUFFIX _rv32)
+  set(RISCV_CSR_SOURCES src/cpu/cpu_exec/csr_rv32.c)
+  if(RISCV_ESP32C3)
+    list(APPEND RISCV_CSR_SOURCES src/cpu/cpu_exec/csr_esp32c3.c)
+    set(RISCV_ESP32C3_MEMORY src/cpu/config/esp32c3_memory.c)
+  endif()
+else()
+  set(RISCV_ISA IMFC)
+  set(RISCV_TABLE_SUFFIX "")
+  set(RISCV_FPU_SOURCES
+    src/cpu/cpu_exec/op_exec_fpu.c
+    src/cpu/cpu_exec/op_exec_fpu_arithmetic.c
+    src/cpu/cpu_exec/op_exec_fpu_compare.c
+    src/cpu/cpu_exec/op_exec_fpu_convert.c)
+endif()
+
 set(RISCV_CPU_SOURCES
   src/cpu/config/cpu_config.c
   src/cpu/idle_spin_halt_riscv.c
   src/device/intc/intc_cpu.c
   src/cpu/cpu_dec/riscv_decode.c
-  src/cpu/cpu_dec/riscv_instruction_table.c
-  src/cpu/cpu_dec/riscv_compressed_table.c
+  src/cpu/cpu_dec/riscv_instruction_table${RISCV_TABLE_SUFFIX}.c
+  src/cpu/cpu_dec/riscv_compressed_table${RISCV_TABLE_SUFFIX}.c
   src/cpu/cpu_exec/op_exec.c
   src/cpu/cpu_exec/op_exec_arithm.c
   src/cpu/cpu_exec/op_exec_logic.c
@@ -103,10 +143,8 @@ set(RISCV_CPU_SOURCES
   src/cpu/cpu_exec/op_exec_store.c
   src/cpu/cpu_exec/op_exec_branch.c
   src/cpu/cpu_exec/op_exec_system.c
-  src/cpu/cpu_exec/op_exec_fpu.c
-  src/cpu/cpu_exec/op_exec_fpu_arithmetic.c
-  src/cpu/cpu_exec/op_exec_fpu_compare.c
-  src/cpu/cpu_exec/op_exec_fpu_convert.c
+  ${RISCV_CSR_SOURCES}
+  ${RISCV_FPU_SOURCES}
   src/cpu/mpu/pmp.c)
 
 add_library(athrill_riscv_cpu STATIC
@@ -116,6 +154,7 @@ add_library(athrill_riscv_cpu STATIC
 riscv_target(athrill_riscv_cpu)
 
 set(DEVICE_SOURCES ${ATHRILL_DEVICE_COMMON_SOURCES} ${ATHRILL_DEVICE_THREAD_SOURCES}
+  ${RISCV_ESP32C3_MEMORY}
   src/device/device.c
   src/device/intc/intc.c src/device/target_host.c src/device/device_tree.c
   src/debugger/executor/concrete_executor/dbg_target_cpu.c
@@ -159,6 +198,22 @@ if(BUILD_TESTING)
   target_include_directories(athrill-pmp-test PRIVATE src/cpu src/cpu/config src/cpu/mpu)
   riscv_target(athrill-pmp-test)
   add_test(NAME athrill-pmp COMMAND athrill-pmp-test)
+  if(RISCV_ESP32C3)
+    add_executable(athrill-esp32c3-cpu-test test/esp32c3_cpu_test.c
+      ${RISCV_ESP32C3_MEMORY}
+      test/common/host_cpuemu_stub.c test/common/idle_spin_halt_stub.c)
+    riscv_target(athrill-esp32c3-cpu-test)
+    target_link_libraries(athrill-esp32c3-cpu-test PRIVATE athrill_riscv_cpu athrill_mpu athrill_std)
+    add_test(NAME athrill-esp32c3-cpu COMMAND athrill-esp32c3-cpu-test)
+  elseif(RISCV_XLEN STREQUAL "32")
+    add_executable(athrill-csr32-test test/csr32_test.c
+      test/common/host_cpuemu_stub.c test/common/idle_spin_halt_stub.c
+      src/debugger/executor/concrete_executor/dbg_target_cpu.c)
+    riscv_target(athrill-csr32-test)
+    target_link_libraries(athrill-csr32-test PRIVATE athrill_riscv_cpu)
+    add_test(NAME athrill-csr32 COMMAND athrill-csr32-test)
+  endif()
+  if(RISCV_XLEN STREQUAL "64")
   add_executable(athrill-clock-counter-test test/clock_counter_test.c
     ${RISCV_CPU_SOURCES}
     ${ATHRILL_JIT_SOURCES}
@@ -195,6 +250,7 @@ if(BUILD_TESTING)
     target_compile_definitions(athrill-jit-diff-test PRIVATE ATHRILL_JIT_DIFF_TEST=1)
     add_test(NAME athrill-jit-diff COMMAND athrill-jit-diff-test)
   endif()
+  endif()
   add_executable(athrill-symbol-lookup-test "${ATHRILL_SOURCE_DIR}/test/symbol_lookup_test.c"
     "${ATHRILL_SRC_DIR}/lib/symbol_ops.c")
   riscv_target(athrill-symbol-lookup-test)
@@ -202,7 +258,7 @@ if(BUILD_TESTING)
   add_executable(athrill-mmio-register-test test/mmio_register_test.c)
   riscv_target(athrill-mmio-register-test)
   add_test(NAME athrill-mmio-register COMMAND athrill-mmio-register-test)
-  # Decoder dump for test/crosscheck_decoder.py (needs Docker; not a CTest).
+  # Decoder dump for test/crosscheck_decoder.py.
   add_executable(athrill-decoder-dump test/decoder_dump.c test/common/host_cpuemu_stub.c)
   riscv_target(athrill-decoder-dump)
   target_link_libraries(athrill-decoder-dump PRIVATE athrill_riscv_cpu
@@ -232,7 +288,25 @@ if(BUILD_TESTING)
   # silently registering fewer tests.
   option(RISCV_FIRMWARE_TESTS "Build the firmware and require all firmware tests" OFF)
   find_package(Python3 COMPONENTS Interpreter)
-  if(RISCV_FIRMWARE_TESTS)
+  if(Python3_FOUND)
+    add_test(NAME compare-sail-trace-parser COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/compare_sail_trace_test.py")
+  endif()
+  set(LLVM_OBJDUMP_PATH "" CACHE PATH "Directory containing llvm-objdump and llvm-objcopy")
+  if(LLVM_OBJDUMP_PATH AND Python3_FOUND)
+    unset(_llvm_objdump CACHE)
+    find_program(_llvm_objdump llvm-objdump PATHS "${LLVM_OBJDUMP_PATH}" NO_DEFAULT_PATH)
+    if(_llvm_objdump)
+      add_test(NAME decoder-crosscheck-llvm COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/crosscheck_decoder.py"
+        --xlen ${RISCV_XLEN} --llvm-objdump "${_llvm_objdump}"
+        --dump $<TARGET_FILE:athrill-decoder-dump>)
+    endif()
+  endif()
+  if(RISCV_FIRMWARE_TESTS AND RISCV_XLEN STREQUAL "32")
+    message(FATAL_ERROR "RISCV_FIRMWARE_TESTS requires RV64")
+  endif()
+  if(RISCV_FIRMWARE_TESTS AND RISCV_XLEN STREQUAL "64")
     find_program(DOCKER_EXECUTABLE docker)
     if(NOT DOCKER_EXECUTABLE OR NOT Python3_FOUND)
       message(FATAL_ERROR "RISCV_FIRMWARE_TESTS needs Docker (image "
@@ -261,7 +335,17 @@ if(BUILD_TESTING)
   set(_erbium_config "${CMAKE_BINARY_DIR}/erbium-device-config.txt")
   file(WRITE "${_erbium_config}"
     "${_erbium_base_config}DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/erbium/erbium.dtb\n")
-  if(Python3_FOUND AND (RISCV_FIRMWARE_TESTS OR EXISTS "${RISCV_FIRMWARE_DIR}/rv64i-selftest.elf"))
+  # Text on the UART of an ESP32-C3, when test/esp32c3/build.sh has made the program.
+  if(RISCV_ESP32C3 AND Python3_FOUND AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-uart-test.elf")
+    file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
+      "DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb\nDEVICE_CPU_FREQ 160\n")
+    add_test(NAME firmware-esp32c3-uart COMMAND Python3::Interpreter "${_runner}"
+      --athrill $<TARGET_FILE:athrill3>
+      --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+      --device-config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
+      --elf "${RISCV_FIRMWARE_DIR}/esp32c3-uart-test.elf" --clocks 3000000)
+  endif()
+  if(RISCV_XLEN STREQUAL "64" AND Python3_FOUND AND (RISCV_FIRMWARE_TESTS OR EXISTS "${RISCV_FIRMWARE_DIR}/rv64i-selftest.elf"))
     add_test(NAME athrill-malformed-elf COMMAND Python3::Interpreter
       "${ATHRILL_SOURCE_DIR}/test/malformed_elf_test.py"
       --athrill $<TARGET_FILE:athrill3>
@@ -313,11 +397,11 @@ if(BUILD_TESTING)
         --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/rv64f/memory.txt"
         --elf "${RISCV_FIRMWARE_DIR}/rv64f-selftest-standard.elf" --clocks 3000000)
     endif()
-  else()
+  elseif(RISCV_XLEN STREQUAL "64")
     message(WARNING "Firmware tests are NOT registered: build them with "
       "test/build-firmware.sh ${RISCV_FIRMWARE_DIR} or configure with -DRISCV_FIRMWARE_TESTS=ON")
   endif()
-  if(Python3_FOUND AND RISCV_ERBIUM_COMPAT AND NUTTX_ELF AND EXISTS "${NUTTX_ELF}")
+  if(RISCV_XLEN STREQUAL "64" AND Python3_FOUND AND RISCV_ERBIUM_COMPAT AND NUTTX_ELF AND EXISTS "${NUTTX_ELF}")
     add_test(NAME firmware-nuttx-nsh COMMAND Python3::Interpreter "${_runner}"
       --athrill $<TARGET_FILE:athrill3>
       --memory "${_erbium}/memory.txt" --device-config "${_erbium_config}"
@@ -335,6 +419,6 @@ if(BUILD_TESTING)
   endif()
 endif()
 
-message(STATUS "Athrill target: RV64IMFC + Zicsr/Zifencei (Erbium compat: ${RISCV_ERBIUM_COMPAT})")
+message(STATUS "Athrill target: RV${RISCV_XLEN}${RISCV_ISA} + Zicsr/Zifencei (Erbium compat: ${RISCV_ERBIUM_COMPAT})")
 message(STATUS "Athrill EXDEV: ${ATHRILL_ENABLE_EXDEV}")
 message(STATUS "Athrill Hakoniwa: ${ATHRILL_ENABLE_HAKONIWA}")

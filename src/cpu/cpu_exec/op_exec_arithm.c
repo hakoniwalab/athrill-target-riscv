@@ -3,7 +3,7 @@
 static int write_result(
 	TargetCoreType *core,
 	const RiscvDecodedInsn *decoded,
-	uint64 result)
+	RiscvReg result)
 {
 	/* Writes to x0 have no architectural effect. */
 	if (decoded->rd != 0U) {
@@ -19,36 +19,36 @@ int op_exec_lui(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 
 int op_exec_auipc(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint64 result = core->reg.pc + decoded->immediate;
+	RiscvReg result = core->reg.pc + decoded->immediate;
 
 	return write_result(core, decoded, result);
 }
 
 int op_exec_addi(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint64 result = core->reg.x[decoded->rs1] + decoded->immediate;
+	RiscvReg result = core->reg.x[decoded->rs1] + decoded->immediate;
 
 	return write_result(core, decoded, result);
 }
 
 int op_exec_slti(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	sint64 source = (sint64)core->reg.x[decoded->rs1];
-	sint64 immediate = (sint64)decoded->immediate;
+	RiscvSreg source = (RiscvSreg)core->reg.x[decoded->rs1];
+	RiscvSreg immediate = (RiscvSreg)decoded->immediate;
 
 	return write_result(core, decoded, source < immediate);
 }
 
 int op_exec_sltiu(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint64 source = core->reg.x[decoded->rs1];
+	RiscvReg source = core->reg.x[decoded->rs1];
 
 	return write_result(core, decoded, source < decoded->immediate);
 }
 
 int op_exec_add(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint64 result;
+	RiscvReg result;
 
 	result = core->reg.x[decoded->rs1] + core->reg.x[decoded->rs2];
 	return write_result(core, decoded, result);
@@ -56,7 +56,7 @@ int op_exec_add(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 
 int op_exec_sub(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint64 result;
+	RiscvReg result;
 
 	result = core->reg.x[decoded->rs1] - core->reg.x[decoded->rs2];
 	return write_result(core, decoded, result);
@@ -64,16 +64,16 @@ int op_exec_sub(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 
 int op_exec_slt(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	sint64 left = (sint64)core->reg.x[decoded->rs1];
-	sint64 right = (sint64)core->reg.x[decoded->rs2];
+	RiscvSreg left = (RiscvSreg)core->reg.x[decoded->rs1];
+	RiscvSreg right = (RiscvSreg)core->reg.x[decoded->rs2];
 
 	return write_result(core, decoded, left < right);
 }
 
 int op_exec_sltu(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
-	uint64 left = core->reg.x[decoded->rs1];
-	uint64 right = core->reg.x[decoded->rs2];
+	RiscvReg left = core->reg.x[decoded->rs1];
+	RiscvReg right = core->reg.x[decoded->rs2];
 
 	return write_result(core, decoded, left < right);
 }
