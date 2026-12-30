@@ -22,3 +22,8 @@ void athrill_idle_spin_halt_after_execute(CoreIdType core_id, AthrillAddrType pc
 	(void)core_id;
 	(void)pc;
 }
+
+AthrillAddrType athrill_idle_spin_halt_idle_pc(void)
+{
+	return 0U;
+}

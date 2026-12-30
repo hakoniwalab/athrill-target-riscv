@@ -4,7 +4,13 @@
 _start:
 	la	sp, stack_top
 	la	t0, trap
+#ifdef RESET_TEST
+	# Pass the original vector and an untouched register to main.
+	csrrw	a0, mtvec, t0
+	mv	a1, s11
+#else
 	csrw	mtvec, t0
+#endif
 	call	main
 	# The end, seen from outside: the CPU sleeps for good.
 1:	wfi

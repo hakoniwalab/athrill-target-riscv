@@ -151,6 +151,7 @@ typedef struct {
 	uint64 pmpcfg;
 	uint64 pmpaddr;
 	uint64 pmp_epoch;
+	uint64 mstatus;
 	enum Path path;
 	uint32 min_native;
 	uint32 expected_done;
@@ -247,6 +248,7 @@ static void init_core(TargetCoreType *core, const Plan *p)
 	core->reg.x[0] = 0U;
 	core->reg.privilege = p->privilege;
 	core->reg.csr.mtvec = 0x300U;
+	core->reg.csr.mstatus |= p->mstatus;
 	core->reg.csr.pmpcfg[0] = p->pmpcfg;
 	core->reg.csr.pmpaddr[0] = p->pmpaddr;
 	core->pmp_epoch = p->pmp_epoch;
@@ -878,6 +880,51 @@ static void random_cases(void)
 	}
 }
 
+/*
+ * Float instructions: the block calls their C functions. Rounding modes change
+ * within a block, and the two runs start with different modes on the host.
+ */
+static void float_cases(void)
+{
+	static const struct { uint32 f7, rs2; std_bool two; } ops[] = {
+		{0x00U,0U,TRUE},{0x04U,0U,TRUE},{0x08U,0U,TRUE},	/* + - * */
+		{0x60U,0U,FALSE},{0x60U,1U,FALSE},{0x68U,0U,FALSE},{0x68U,1U,FALSE},	/* to and from words */
+#if !CPU_CONFIG_ERBIUM_COMPAT	/* these trap on the Erbium */
+		{0x0cU,0U,TRUE},{0x2cU,0U,FALSE},	/* / sqrt */
+		{0x60U,2U,FALSE},{0x60U,3U,FALSE},{0x68U,2U,FALSE},{0x68U,3U,FALSE}	/* to and from longs */
+#endif
+	};
+	uint32 program,i;
+	for(program=0U;program<2000U;program++){
+		char name[48];
+		unsigned before=failures;
+		Plan p;
+		snprintf(name,sizeof(name),"float/program-%u",program);
+		p=basic(name,r_insn(0x78U,0U,5U,0U,1U,0x53U),0U,0U,0U,PATH_C);	/* fmv.w.x f1, x5 */
+		for(i=5U;i<10U;i++){
+			p.x[i]=((uint64)random32()<<32U)|random32();
+			if((i&1U)!=0U)p.x[i]=(p.x[i]&0x807ff000U)|((120U+(random32()&15U))<<23U);
+		}
+		p.insn[1]=r_insn(0x78U,0U,7U,0U,2U,0x53U);
+		p.insn[2]=r_insn(0x78U,0U,9U,0U,3U,0x53U);
+		for(i=3U;i<16U;i++){
+			uint32 pick=random32()%(uint32)(sizeof(ops)/sizeof(ops[0])+4U), rm=random32()%5U;
+			uint32 fd=1U+random32()%6U, fs1=1U+random32()%3U, fs2=1U+random32()%3U;
+			if(pick<4U)	/* fmadd, fmsub, fnmsub, fnmadd */
+				p.insn[i]=((1U+random32()%3U)<<27U)|(fs2<<20U)|(fs1<<15U)|(rm<<12U)|(fd<<7U)|(0x43U+4U*pick);
+			else{
+				pick-=4U;
+				p.insn[i]=r_insn(ops[pick].f7,ops[pick].two?fs2:ops[pick].rs2,
+					(ops[pick].f7==0x68U)?5U+random32()%5U:fs1,rm,
+					(ops[pick].f7==0x60U)?10U+random32()%6U:fd,0x53U);
+			}
+		}
+		p.count=16U;p.budget=16U;p.expected_done=16U;p.mstatus=1ULL<<13U;
+		run_pair(&p);
+		if(failures!=before)return;
+	}
+}
+
 int main(void)
 {
 	uint32 i;
@@ -889,7 +936,7 @@ int main(void)
 	cpu_init();
 	alu_cases(); shift_logic_cases(); branch_cases(); jump_cases(); chaining_cases();
 	if (failures == 0U) {
-		link_drop_cases(); memory_cases(); pmp_cases(); code_store_cases(); early_end_cases(); random_cases();
+		link_drop_cases(); memory_cases(); pmp_cases(); code_store_cases(); early_end_cases(); random_cases(); float_cases();
 	}
 	printf("JIT differential: seed=0x%08x random-programs=1000 supply-calls=10 %s (%u failures)\n",RANDOM_SEED,failures?"FAIL":"PASS",failures);
 	return failures?1:0;

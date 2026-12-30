@@ -7,6 +7,7 @@
 #include "mpu.h"
 #include "athrill_machine_thread.h"
 #include "cpuemu_ops.h"
+#include "athrill_device_if.h"
 
 /* The host tests exercise one CPU without the main loop. */
 static CpuType cpu;
@@ -65,4 +66,11 @@ std_bool cpuemu_console_input_read(uint64 since, uint8 *data)
 	(void)since;
 	(void)data;
 	return FALSE;
+}
+
+/* A host test has no board. */
+void athrill_device_state(AthrillDeviceRuntime *runtime, const AthrillStateParts *parts)
+{
+	(void)runtime;
+	(void)parts;
 }

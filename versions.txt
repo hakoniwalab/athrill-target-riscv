@@ -1,5 +1,5 @@
 # The commits that were tested together. The README points to this file.
 #   sljit is needed only for the JIT.
 athrill b1678343f4df50413e1b7fc47d341d3b483231a5
-athrill-device 3f0d9192cb495c3639c52d481a2669025f8290c6
+athrill-device 746b48e8f1c2f80bf0ecbdb772e27f449ff1a07a
 sljit 23d64b71b8f5fa51d774a01459770f7e1b68d371

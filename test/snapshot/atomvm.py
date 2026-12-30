@@ -11,7 +11,8 @@ import tempfile
 
 # ms: the mask ROM, the bootloader, the check of the image, then the start of ESP-IDF and AtomVM
 TIMES = [5, 60, 200, 300, 330, 350, 365, 380, 390, 400, 410]
-END = TIMES[-1] + 20
+# Allow the slower boot to reach the final UART line after the last save.
+END = 500
 CLOCKS_PER_MS = 160000
 
 

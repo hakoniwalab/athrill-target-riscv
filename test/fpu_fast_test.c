@@ -12,6 +12,7 @@
 
 #define HOST_MEMORY_SIZE 256U
 #include "common/host_memory_stub.h"
+#include "common/binary32_reference.h"
 #define RANDOM_SEED 0x243f6a8885a308d3ULL
 #if CPU_CONFIG_ERBIUM_COMPAT
 #define RANDOM_INPUTS 0U
@@ -208,7 +209,7 @@ static const Input *specific_inputs(size_t operation_index, size_t *count)
 	*count = sizeof(fused_inputs) / sizeof(fused_inputs[0]); return fused_inputs;
 }
 
-static std_bool hand_checks(void)
+static void hand_checks(void)
 {
 	struct { size_t operation; Input input; uint32 bits, new_flags; } checks[] = {
 		{ 0U, { 0x3f800000U, 0x3f800000U, 0U, "1 + 1 = 2" }, 0x40000000U, 0U },
@@ -228,10 +229,9 @@ static std_bool hand_checks(void)
 			r.retired != RISCV_EXEC_RETIRED || r.pc != 0x104U) {
 			printf("FAIL hand check %s: f4=%016" PRIx64 " fcsr=%08" PRIx32 "\n",
 				checks[i].input.name, r.destination, r.fcsr);
-			failures++; return FALSE;
+			failures++;
 		}
 	}
-	return TRUE;
 }
 static std_bool non_rne_check(const Operation *operation)
 {
@@ -314,15 +314,238 @@ static std_bool erbium_input_denormal_check(void)
 #endif
 	return TRUE;
 }
+/*
+ * Conversions to integers. The expected values are worked out by hand from
+ * the RISC-V specification. Each case runs after an addition in each rounding
+ * mode: the mode an earlier instruction left on the host must not matter.
+ */
+static std_bool conversion_check(FpuOperation convert, const char *name, uint32 bits, uint8 rm,
+	uint64 expected, uint32 new_flags)
+{
+	const Input one = { 0x3f800000U, 0x33800000U, 0U, "sets the host's rounding mode" };
+	uint8 earlier;
+
+	for (earlier = 0U; earlier <= 4U; earlier++) {
+		TargetCoreType core;
+		RiscvDecodedInsn decoded;
+
+		(void)run(&operations[0], &one, earlier, TRUE);
+		memset(&core, 0, sizeof(core)); memset(&decoded, 0, sizeof(decoded));
+		core.reg.pc = 0x100U; core.reg.csr.mstatus = INITIAL_MSTATUS; core.reg.fcsr = INITIAL_FCSR;
+		core.reg.f[1] = 0xffffffff00000000ULL | bits;
+		decoded.pc = core.reg.pc; decoded.rd = 4U; decoded.rs1 = 1U;
+		decoded.length = 4U; decoded.aux = rm;
+		if (convert(&core, &decoded) != RISCV_EXEC_RETIRED || core.reg.x[4] != expected ||
+			core.reg.fcsr != (INITIAL_FCSR | new_flags)) {
+			printf("FAIL %s of 0x%08" PRIx32 " rm=%u after rm=%u: 0x%016" PRIx64
+				" (expected 0x%016" PRIx64 ") fcsr=%08" PRIx32 "\n", name, bits, rm, earlier,
+				(uint64)core.reg.x[4], expected, core.reg.fcsr);
+			failures++; return FALSE;
+		}
+	}
+	return TRUE;
+}
+static std_bool conversion_checks(void)
+{
+	static const struct { uint32 bits; sint32 expected[5]; uint32 new_flags; } modes[] = {
+		/*                 RNE RTZ RDN RUP RMM */
+		{ 0x00000000U, {  0,  0,  0,  0,  0 }, 0U },		/* +0 */
+		{ 0x80000000U, {  0,  0,  0,  0,  0 }, 0U },		/* -0 */
+		{ 0x3e800000U, {  0,  0,  0,  1,  0 }, FFLAG_NX },	/* 0.25 */
+		{ 0xbe800000U, {  0,  0, -1,  0,  0 }, FFLAG_NX },
+		{ 0x3effffffU, {  0,  0,  0,  1,  0 }, FFLAG_NX },	/* just below 0.5 */
+		{ 0x3f000000U, {  0,  0,  0,  1,  1 }, FFLAG_NX },	/* 0.5 */
+		{ 0xbf000000U, {  0,  0, -1,  0, -1 }, FFLAG_NX },
+		{ 0x3f000001U, {  1,  0,  0,  1,  1 }, FFLAG_NX },	/* just above 0.5 */
+		{ 0x3f800000U, {  1,  1,  1,  1,  1 }, 0U },		/* 1 */
+		{ 0x3fa00000U, {  1,  1,  1,  2,  1 }, FFLAG_NX },	/* 1.25 */
+		{ 0x3fc00000U, {  2,  1,  1,  2,  2 }, FFLAG_NX },	/* 1.5 */
+		{ 0xbfc00000U, { -2, -1, -2, -1, -2 }, FFLAG_NX },
+		{ 0x40200000U, {  2,  2,  2,  3,  3 }, FFLAG_NX },	/* 2.5 */
+		{ 0xc0200000U, { -2, -2, -3, -2, -3 }, FFLAG_NX },
+		{ 0xc0100000U, { -2, -2, -3, -2, -2 }, FFLAG_NX },	/* -2.25 */
+		{ 0xc0300000U, { -3, -2, -3, -2, -3 }, FFLAG_NX },	/* -2.75 */
+		{ 0x4affffffU, { 8388608, 8388607, 8388607, 8388608, 8388608 }, FFLAG_NX },	/* 2^23 - 0.5 */
+		{ 0x4b000001U, { 8388609, 8388609, 8388609, 8388609, 8388609 }, 0U },	/* 2^23 + 1 */
+		{ 0xcf000000U, { INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN }, 0U },
+		{ 0x4f000000U, { INT32_MAX, INT32_MAX, INT32_MAX, INT32_MAX, INT32_MAX }, FFLAG_NV },
+		{ 0x7f800000U, { INT32_MAX, INT32_MAX, INT32_MAX, INT32_MAX, INT32_MAX }, FFLAG_NV },
+		{ 0xff800000U, { INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN, INT32_MIN }, FFLAG_NV },
+		{ 0x7fc00000U, { INT32_MAX, INT32_MAX, INT32_MAX, INT32_MAX, INT32_MAX }, FFLAG_NV }
+	};
+	static const struct { uint32 bits; uint8 rm; uint64 expected; uint32 new_flags; } unsigned_word[] = {
+		{ 0xbf000000U, 0U, 0U, FFLAG_NX },	/* -0.5 to -0 */
+		{ 0xbf000000U, 2U, 0U, FFLAG_NV },	/* -0.5 to -1 */
+		{ 0xbf000000U, 4U, 0U, FFLAG_NV },
+		{ 0x4f000000U, 0U, 0xffffffff80000000ULL, 0U },	/* 2^31, sign-extended */
+		{ 0x4f7fffffU, 0U, 0xffffffffffffff00ULL, 0U },	/* 2^32 - 256 */
+		{ 0x4f800000U, 0U, 0xffffffffffffffffULL, FFLAG_NV }	/* 2^32 */
+	};
+#if !CPU_CONFIG_ERBIUM_COMPAT
+	static const struct { uint32 bits; uint8 rm; uint64 expected; uint32 new_flags; } signed_long[] = {
+		{ 0xc0200000U, 4U, (uint64)-3, FFLAG_NX },	/* -2.5 */
+		{ 0x5effffffU, 0U, 0x7fffff8000000000ULL, 0U },	/* the largest below 2^63 */
+		{ 0x5f000000U, 0U, 0x7fffffffffffffffULL, FFLAG_NV },	/* 2^63 */
+		{ 0xdf000000U, 0U, 0x8000000000000000ULL, 0U },	/* -2^63 */
+		{ 0xdf000001U, 0U, 0x8000000000000000ULL, FFLAG_NV }
+	}, unsigned_long[] = {
+		{ 0x40200000U, 0U, 2U, FFLAG_NX },	/* 2.5 */
+		{ 0x5f000000U, 0U, 0x8000000000000000ULL, 0U },	/* 2^63 */
+		{ 0x5f7fffffU, 0U, 0xffffff0000000000ULL, 0U },	/* the largest below 2^64 */
+		{ 0x5f800000U, 0U, 0xffffffffffffffffULL, FFLAG_NV },	/* 2^64 */
+		{ 0xbf800000U, 0U, 0U, FFLAG_NV }	/* -1 */
+	};
+#endif
+	size_t i; uint8 rm; unsigned before = failures;
+
+	for (i = 0U; i < sizeof(modes) / sizeof(modes[0]); i++)
+		for (rm = 0U; rm <= 4U; rm++)
+			(void)conversion_check(op_exec_fcvt_w_s, "fcvt.w.s", modes[i].bits, rm,
+				(uint64)(sint64)modes[i].expected[rm], modes[i].new_flags);
+	for (i = 0U; i < sizeof(unsigned_word) / sizeof(unsigned_word[0]); i++)
+		(void)conversion_check(op_exec_fcvt_wu_s, "fcvt.wu.s", unsigned_word[i].bits, unsigned_word[i].rm,
+			unsigned_word[i].expected, unsigned_word[i].new_flags);
+#if !CPU_CONFIG_ERBIUM_COMPAT
+	for (i = 0U; i < sizeof(signed_long) / sizeof(signed_long[0]); i++)
+		(void)conversion_check(op_exec_fcvt_l_s, "fcvt.l.s", signed_long[i].bits, signed_long[i].rm,
+			signed_long[i].expected, signed_long[i].new_flags);
+	for (i = 0U; i < sizeof(unsigned_long) / sizeof(unsigned_long[0]); i++)
+		(void)conversion_check(op_exec_fcvt_lu_s, "fcvt.lu.s", unsigned_long[i].bits, unsigned_long[i].rm,
+			unsigned_long[i].expected, unsigned_long[i].new_flags);
+#endif
+	if (failures == before) printf("PASS conversions to integers\n");
+	return failures == before;
+}
+/*
+ * Every operation that rounds, in all rounding modes, against arithmetic in
+ * integers. The modes change from one instruction to the next.
+ */
+#define ROUNDING_INPUTS 100000U
+static uint32 rounding_float(void)
+{
+	static const uint32 special[] = { 0x00000000U, 0x80000000U, 0x7f800000U, 0xff800000U,
+		0x7fc00000U, 0x7f800001U, 0x00800000U, 0x80800000U, 0x00000001U, 0x7f7fffffU, 0x3f800000U };
+	uint64 value = random64();
+	uint32 fraction = (uint32)value & 0x7fffffU;
+	uint32 sign = (uint32)(value >> 32U) & 0x80000000U;
+
+	switch ((value >> 40U) & 7U) {
+	case 0U: return special[(value >> 44U) % (sizeof(special) / sizeof(special[0]))];
+	case 1U: return edge_float();
+	case 2U: return (uint32)random64();
+	case 3U: fraction &= 0x7ffU; break;	/* sparse: exact results and ties */
+	case 4U: fraction &= 0x700000U; break;
+	case 5U: fraction |= 0x7ffff0U; break;
+	default: break;
+	}
+	return sign | ((112U + ((uint32)(value >> 48U) & 31U)) << 23U) | fraction;
+}
+static uint64 rounding_integer(void)
+{
+	uint64 value = random64();
+	uint64 shifted = random64() >> (value & 63U);
+
+	switch ((value >> 6U) & 3U) {
+	case 0U: return shifted;
+	case 1U: return ~shifted;
+	case 2U: return (1ULL << (value >> 8U & 63U)) + (1ULL << (value >> 16U & 63U));	/* ties */
+	default: return 0U - ((1ULL << (value >> 8U & 63U)) + (1ULL << (value >> 16U & 63U)));
+	}
+}
+static std_bool rounding_checks(void)
+{
+	static const struct { const char *name; FpuOperation execute; } rounded[] = {
+		{ "fadd.s", op_exec_fadd_s }, { "fsub.s", op_exec_fsub_s }, { "fmul.s", op_exec_fmul_s },
+		{ "fmadd.s", op_exec_fmadd_s }, { "fmsub.s", op_exec_fmsub_s },
+		{ "fnmsub.s", op_exec_fnmsub_s }, { "fnmadd.s", op_exec_fnmadd_s },
+		{ "fcvt.s.w", op_exec_fcvt_s_w }, { "fcvt.s.wu", op_exec_fcvt_s_wu },
+#if !CPU_CONFIG_ERBIUM_COMPAT
+		{ "fcvt.s.l", op_exec_fcvt_s_l }, { "fcvt.s.lu", op_exec_fcvt_s_lu },
+		{ "fdiv.s", op_exec_fdiv_s }, { "fsqrt.s", op_exec_fsqrt_s }
+#endif
+	};
+	const uint32 sign = 0x80000000U;
+	size_t i; uint32 n; unsigned before = failures;
+
+	riscv_fpu_fast_test_set_disabled(FALSE);
+	for (i = 0U; i < sizeof(rounded) / sizeof(rounded[0]); i++) {
+		unsigned wrong = 0U;
+
+		for (n = 0U; n < ROUNDING_INPUTS; n++) {
+			TargetCoreType core;
+			RiscvDecodedInsn decoded;
+			RefResult want;
+			uint32 a = rounding_float(), b = rounding_float(), c = rounding_float();
+			const uint64 x = rounding_integer();
+			const uint8 rm = (uint8)(random64() % 5U);
+			const std_bool dynamic = (random64() & 1U) != 0U;
+			int retired;
+
+			if ((n & 15U) == 0U) {	/* a product next to the smallest normal float */
+				a = (a & sign) | (0x00800000U - 8U + (uint32)(random64() & 15U));
+				b = (b & sign) | (0x3f800000U - 8U + (uint32)(random64() & 15U));
+				if ((n & 16U) != 0U) c = (c & sign) | (uint32)(random64() & 3U);
+			}
+			else if ((n & 15U) == 1U) {	/* a product that is a tie, and a tiny addend */
+				a = 0x3f800001U + (uint32)(random64() & 0xeU);
+				b = 0x3fc00000U ^ (b & sign);
+				c = (c & sign) | (uint32)(random64() % 0x32000000U);
+			}
+			switch (i) {
+			case 0U: want = ref_fused(a, 0x3f800000U, b, rm); break;
+			case 1U: want = ref_fused(a, 0x3f800000U, is_nan_bits(b) ? b : b ^ sign, rm); break;
+			case 2U: want = ref_multiply(a, b, rm); break;
+			case 3U: want = ref_fused(a, b, c, rm); break;
+			case 4U: want = ref_fused(a, b, c ^ sign, rm); break;
+			case 5U: want = ref_fused(a ^ sign, b, c, rm); break;
+			case 6U: want = ref_fused(a ^ sign, b, c ^ sign, rm); break;
+			case 7U: want = ref_from_integer((sint32)x < 0,
+				((sint32)x < 0) ? 0U - (uint64)(sint64)(sint32)x : (uint64)(uint32)x, rm); break;
+			case 8U: want = ref_from_integer(FALSE, (uint32)x, rm); break;
+			case 9U: want = ref_from_integer((sint64)x < 0, ((sint64)x < 0) ? 0U - x : x, rm); break;
+			case 10U: want = ref_from_integer(FALSE, x, rm); break;
+			case 11U: want = ref_divide(a, b, rm); break;
+			default: want = ref_square_root(a, rm); break;
+			}
+#if CPU_CONFIG_ERBIUM_COMPAT
+			/* Erbium flushes subnormal numbers, which the reference does not. */
+			if ((i < 7U) && ((((a >> 23U) & 0xffU) == 0U) || (((b >> 23U) & 0xffU) == 0U) ||
+				(((c >> 23U) & 0xffU) == 0U) || ((want.flags & FFLAG_UF) != 0U) ||
+				(((want.bits >> 23U) & 0xffU) == 0U))) continue;
+#endif
+			memset(&core, 0, sizeof(core)); memset(&decoded, 0, sizeof(decoded));
+			core.reg.pc = 0x100U; core.reg.csr.mstatus = INITIAL_MSTATUS;
+			core.reg.fcsr = dynamic ? (uint32)rm << 5U : 0U;
+			core.reg.f[1] = 0xffffffff00000000ULL | a; core.reg.f[2] = 0xffffffff00000000ULL | b;
+			core.reg.f[3] = 0xffffffff00000000ULL | c; core.reg.x[1] = x;
+			decoded.pc = 0x100U; decoded.rd = 4U; decoded.rs1 = 1U; decoded.rs2 = 2U; decoded.rs3 = 3U;
+			decoded.length = 4U; decoded.aux = dynamic ? 7U : rm;
+			retired = rounded[i].execute(&core, &decoded);
+			if (retired == RISCV_EXEC_RETIRED && core.reg.f[4] == (0xffffffff00000000ULL | want.bits) &&
+				(core.reg.fcsr & 0x1fU) == want.flags) continue;
+			if (wrong++ < 5U)
+				printf("FAIL %s rm=%u %08" PRIx32 ",%08" PRIx32 ",%08" PRIx32 " x=%016" PRIx64
+					": %08" PRIx32 " flags %02" PRIx32 ", expected %08" PRIx32 " flags %02" PRIx32 "\n",
+					rounded[i].name, rm, a, b, c, x, (uint32)core.reg.f[4], core.reg.fcsr & 0x1fU,
+					want.bits, want.flags);
+		}
+		if (wrong != 0U) { printf("FAIL %s: %u of %u\n", rounded[i].name, wrong, ROUNDING_INPUTS); failures++; }
+	}
+	if (failures == before) printf("PASS rounding of every operation against integers\n");
+	return failures == before;
+}
 int main(void)
 {
 	size_t i;
 	printf("athrill-fpu-fast seed=0x%016" PRIx64 " random=%u edge-random=%u mode=%s\n",
 		(uint64)RANDOM_SEED, RANDOM_INPUTS, EDGE_INPUTS,
 		CPU_CONFIG_ERBIUM_COMPAT ? "Erbium" : "standard");
-	if (!hand_checks() || !erbium_input_denormal_check()) return 1;
-	for (i = 0U; i < sizeof(operations) / sizeof(operations[0]); i++)
-		if (!test_operation(i)) return 1;
+	/* All of them, also after a failure: each names the instructions that are wrong. */
+	hand_checks();
+	(void)conversion_checks();
+	(void)rounding_checks();
+	(void)erbium_input_denormal_check();
+	for (i = 0U; i < sizeof(operations) / sizeof(operations[0]); i++) (void)test_operation(i);
 	printf("%s\n", failures == 0U ? "SELFTEST PASS" : "SELFTEST FAIL");
 	return failures == 0U ? 0 : 1;
 }

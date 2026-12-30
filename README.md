@@ -89,6 +89,38 @@ alignment. The chip requires aligned word accesses there.
 The board is `boards/esp32c3` of athrill-device. Its README says what is modelled
 and what only keeps its registers.
 
+### CPU clock
+
+`DEVICE_CPU_FREQ` sets the simulation clock in MHz. The ESP32-C3 starts at
+20 MHz. The system registers select the divided crystal, RC_FAST or the PLL
+at 80 or 160 MHz. This needs athrill-device ABI 1.39 and its system model.
+
+Each instruction runs on the first of N clocks, where N is the simulation
+frequency divided by the CPU frequency, rounded to the nearest integer
+with a minimum of one. A clock write uses the old rate. The next instruction
+uses the new one. Devices keep running during the wait. Interrupts are
+taken after it. A halt ends it immediately. The wait adds nothing to the
+instruction counters.
+
+In interactive mode (`-i`), `next` advances one simulation clock. At 20 MHz
+with `DEVICE_CPU_FREQ 160`, seven steps after an instruction leave the PC
+in place. `elaps` shows the instruction count and the simulation clocks.
+
+### Resets
+
+Software and watchdog resets restart the hart at the ELF entry. With the mask
+ROM this is the chip's reset vector. A program without the ROM starts again
+at its own entry with its RAM as it is. Flash, SRAM and RTC RAM retain their
+contents. A CPU reset leaves the devices and interrupt matrix running. Core
+and system resets also reset the matrix and board devices. RTC_CNTL records
+the cause, keeps STORE0 through CPU and core resets and clears it on a system
+reset. The RTC timer continues throughout. A CPU reset keeps the selected
+rate. Core and system resets restore 20 MHz. Every reset ends the wait.
+
+The request ends the instruction batch. The reset takes effect after the
+device tick, before the next instruction. The simulation clock continues
+and the `FINAL` instruction count starts again at each reset.
+
 ### Running an ESP-IDF or AtomVM image
 
 The start is that of the chip: the mask ROM loads the bootloader from the flash,
@@ -124,7 +156,12 @@ hello_world
 AtomVM finished with return value: ok
 ```
 
-`-t` counts clocks of 160 MHz. AtomVM needs about 64 million instructions up to here.
+The parts that wait for nothing need no tick. Build with
+`-DATHRILL_DEVICE_ENABLE_TICK_SKIP=ON` and add `DEVICE_CONFIG_DEVICE_TICK_SKIP 1`
+to leave these ticks out. Both are off by default.
+
+With these settings `-t` counts 160 MHz simulation clocks. The last AtomVM
+log line reaches the console after about 74 million clocks.
 The flash image is only read: what a program writes is gone at the end.
 
 CMake registers the test `firmware-esp32c3-atomvm` when `<build>/firmware` has
@@ -140,11 +177,17 @@ A run can be saved and gone on from later: [docs/snapshot.md](docs/snapshot.md).
 test/esp32c3/build.sh <build>/firmware/esp32c3-uart-test.elf uart_test.c
 test/esp32c3/build.sh <build>/firmware/esp32c3-interrupt-test.elf interrupt_test.c
 test/esp32c3/build.sh <build>/firmware/esp32c3-batch-test.elf batch_test.c
+test/esp32c3/build.sh <build>/firmware/esp32c3-reset-test.elf reset_test.c
+test/esp32c3/build.sh <build>/firmware/esp32c3-clock-test.elf clock_test.c
 ```
 
 The tests `firmware-esp32c3-uart`, `firmware-esp32c3-interrupt` and `esp32c3-batch` take
 them from there, else from `test/prebuilt`. The batch test compares the console, final CPU
 state and end clock with one instruction per batch and counts device ticks.
+`esp32c3-reset` checks nine resets with clock skipping on and off and batch
+limits of 1, 7 and 1024 clocks. `esp32c3-clock` uses the same settings to
+check the CPU rate against SYSTIMER and `mpccr`, including interrupt and
+reset handling.
 
 ## Faster: a block JIT
 
@@ -296,6 +339,11 @@ ctest --test-dir build/riscv --output-on-failure
 ```
 
 Use `-DATHRILL_SOURCE_DIR=/path/to/athrill` for a non-sibling core checkout.
+`-DRISCV_DEVICE_TESTS=OFF` leaves out athrill-device's own tests.
+
+On Windows the compiler is [Zig](https://ziglang.org), with Ninja, a checkout of libyaml
+and the toolchain file of athrill-device: [the CI](.github/workflows/ctest.yml) has the
+commands. Not on Windows: `ATHRILL_ENABLE_JIT` (not tried) and GDB.
 The common `ATHRILL_ENABLE_EXDEV`, `ATHRILL_ENABLE_HAKONIWA`, and
 `ATHRILL_ENABLE_LTO` options are passed through to the core build.
 

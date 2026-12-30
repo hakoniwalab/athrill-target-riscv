@@ -5,8 +5,11 @@ import json
 from pathlib import Path
 import shutil
 import struct
-import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import console
 
 HERE = Path(__file__).resolve().parent
 MHZ = 160
@@ -26,7 +29,7 @@ def run(args, work, delay, end, saves, restore=None):
         command += ["--save", f"{time}us:{path}"]
     command += ["--machine", "-c1", "-m", str(HERE / "memory.txt"), "-d", str(work / "device.txt"),
                 "-t", str(end * MHZ), "--console-log", str(work / "console.txt"), str(args.guest)]
-    return subprocess.run(command, cwd=work, capture_output=True, timeout=50)
+    return console.run(command, cwd=work, timeout=50)
 
 
 def word(data, offset):
@@ -37,12 +40,12 @@ def inspect(path, hits):
     manifest = json.loads((path / "snapshot.json").read_text())
     parts = manifest["machines"][0]["parts"]
     core = next(p for p in parts if p["kind"] == "cpu")
-    assert (core["type"], core["version"], core["size"]) == ("riscv-esp32c3", 1, 460)
+    assert (core["type"], core["version"], core["size"]) == ("riscv-esp32c3", 3, 482)
     cpu = (path / core["file"]).read_bytes()
     controller = next(p for p in parts if p["kind"] == "interrupt-controller")
     assert (controller["type"], controller["version"]) == ("espressif,esp32c3-intmtx", 1)
     uart = next(p for p in parts if p["type"] == "espressif,esp32c3-uart")
-    # ena, raw and 19 registers precede tx_count in UART version 1.
+    # ena, raw and 19 registers precede tx_count in UART version 2.
     if word((path / uart["file"]).read_bytes(), 21 * 4):
         hits.add("UART queue")
     # The SRAM blocks file has a size and a u64 offset before each 4 KiB block.
@@ -77,8 +80,11 @@ def compare(expected, restored):
 
 def reject_invalid(args, work, source, time):
     for offset, value, reason in [(PRIVILEGE, 2, "invalid privilege"), (PC, 1, "misaligned pc"),
-                                  (MSTATUS, 1 << 31, "invalid mstatus")]:
-        bad = work / f"invalid-{offset}"
+                                  (MSTATUS, 1 << 31, "invalid mstatus"),
+                                  (476, 0x00000101, "conflicting reset requests"),
+                                  (478, 0x40380001, "invalid start address"),
+                                  (478, 0x60008000, "invalid start address")]:
+        bad = work / f"invalid-{offset}-{value}"
         shutil.copytree(source, bad)
         manifest = json.loads((bad / "snapshot.json").read_text())
         part = next(p for p in manifest["machines"][0]["parts"] if p["kind"] == "cpu")

@@ -21,6 +21,9 @@ typedef struct TargetCpuState {
 	uint32 trace_enabled;
 	uint64 trace_sequence;
 	std_bool final_registered;
+#if CPU_CONFIG_ESP32C3
+	uint32 start_pc;
+#endif
 	RiscvDeviceState device;
 } TargetCpuStateType;
 

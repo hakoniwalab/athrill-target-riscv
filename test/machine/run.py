@@ -17,6 +17,7 @@ def run(args):
     result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if result.returncode:
         raise SystemExit(result.stdout.decode(errors="replace"))
+    return [line for line in result.stdout.splitlines() if line.startswith(b"FINAL ")]
 
 
 def compare(log, expected):
@@ -31,15 +32,16 @@ def main():
         a, b = path / "a.log", path / "b.log"
         first = command(memory_a, config, elf_a, a)
         second = command(memory_b, config, elf_b, b)
-        run([athrill, *first])
-        run([athrill, *second])
+        finals = run([athrill, *first]) + run([athrill, *second])
         expected = a.read_bytes(), b.read_bytes()
         if expected[0] == expected[1] or any(b"SELFTEST PASS" not in log for log in expected):
             raise SystemExit(f"Unexpected solo output {expected!r}")
         a.unlink()
         b.unlink()
         if mode == "pair":
-            run([athrill, *first, *second])
+            paired = run([athrill, *first, *second])
+            if len(finals) != 2 or sorted(finals) != sorted(paired):
+                raise SystemExit(f"Final CPU states differ from the solo runs: {finals!r} vs {paired!r}")
         else:
             first_config = config
             if mode == "failure":
