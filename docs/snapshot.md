@@ -11,16 +11,23 @@ With the ROM and the flash image of the [README](../README.md#running-an-esp-idf
 AtomVM starts, and go on from there as often as you like:
 
 ```sh
-run="--machine -c1 -m test/esp32c3/memory.txt -d device_config.txt -t 80000000 esp32c3-rom.elf"
+run="--machine -c1 -m test/esp32c3/memory.txt -d device_config.txt -t 200000000 esp32c3-rom.elf"
 athrill3 --save 400ms:ready $run
 athrill3 --restore ready $run
 ```
 
-The second run goes on in the middle of the start, even of a line, and prints `hello_world` after about 0.2 s, without the start from the
-mask ROM, which takes about 1.5 s (Apple silicon).
+The second run resumes in the middle of the start, even of a line, and
+prints `hello_world`.
 CTest `snapshot-esp32c3-atomvm-skip-0` and `-1` restore at ten moments, from the mask ROM to AtomVM.
 `snapshot-esp32c3-wifi` restores at 15 moments of a program that joins a Wi-Fi network and sends data. That works while the other end is in the
 simulation. With a cable of the host, `DEVICE_CONFIG_WIFI_TCP_PORT`, a restore ends the connection, and the chip joins again by itself.
+
+## Two machines with their I/O running
+
+`test/esp32c3/io_test.c` keeps GPIO, LEDC, I2C, SPI, DMA and ADC busy at the same time, driven by interrupts and
+without the ROM. CTest `snapshot-esp32c3-io-skip-0` and `-1` run two machines with it, whose buttons are pressed at
+different times. They save at 21 moments, restore 20 of them, and compare every file of the next save, both consoles
+and the end. The board is that of the [AtomVM programs](../README.md#gpio-pwm-i2c-adc-and-spi-from-atomvm).
 
 ## Try the SRAM guest
 
@@ -58,6 +65,21 @@ halt state and the pending device access flag. RV64 adds the floating-point
 registers and FCSR. The C3 interrupt matrix has its own part. Loading it
 recomputes the pending interrupt without waking the hart. Athrill saves the
 clock, memory, console and board models.
+
+The ESP32-C3 CPU part is version 3. It saves the initial PC and the pending
+CPU and system reset flags. A pending request takes effect after the next
+device tick. Restore rejects conflicting requests and a misaligned or
+invalid start address. `snapshot-esp32c3-reset` compares the next save after
+each of 40 restores, including both pending software resets.
+
+The CPU part also saves the remaining wait (`busy`). A write that speeds
+up the CPU can still be waiting at the previous rate. In that case the
+part includes the old period. The CPU check rejects a halted hart with a
+wait and a wait that reaches the saved old period. The system model reports
+the current rate after the CPU part loads. Restore then checks the wait
+against that rate, or the longer old period for a clock write, before
+running. `snapshot-esp32c3-clock` compares 40 restores, including a save
+during a clock change.
 
 x0 is always zero. Decode pages, memory windows, PMP caches and instruction
 scratch are rebuilt or cleared. Saving clears the memory window and lookup

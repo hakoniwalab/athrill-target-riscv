@@ -30,6 +30,14 @@ MpuAddressMapType mpu_address_map;
 static TargetCoreType *core;
 static unsigned failures;
 
+/* The memory map can load external devices, which this test has not. */
+void device_add_athrill_exdev(void *devp, void *region, void *library_handle)
+{
+	(void)devp;
+	(void)region;
+	(void)library_handle;
+}
+
 int cpu_config_get_core_id_num(void)
 {
 	return 1;
@@ -405,6 +413,44 @@ static void check_fetch_and_wfi(void)
 	check("waiting clock", STD_E_OK, cpu_supply_clock(0));
 	check("waiting does not count", 1U, core->reg.csr.mpccr);
 	check("waiting pc", SRAM_CODE + 8U, core->reg.pc);
+}
+
+static void check_wait(void)
+{
+	RiscvDeviceState *device = &virtual_cpu.target_state.device;
+	device->clocks_per_instruction = 8;
+	cpu_reset(0);
+	mpu_put_data32(0, SRAM_CODE, 0x00000013U); /* nop */
+	mpu_put_data32(0, SRAM_CODE + 4, 0x10500073U); /* wfi */
+	write_csr(0x7e0U, 1);
+	write_csr(0x300U, 8);
+	core->reg.pc = SRAM_CODE;
+	uint64 elapsed = virtual_cpu.cores[0].elaps;
+	run(1);
+	check("wait after nop", 7, core->busy);
+	run(2);
+	check("budget leaves five clocks", 5, core->busy);
+	intc_set_local_interrupt(0, 3, TRUE);
+	run(5);
+	check("interrupt waits for the next instruction", SRAM_CODE + 4, core->reg.pc);
+	check("wait does not count", 1, core->reg.csr.mpccr);
+	check("wait does not add to elaps", 1, virtual_cpu.cores[0].elaps - elapsed);
+	run(1);
+	check("interrupt after wait", 0x80000003U, core->reg.csr.mcause);
+	cpu_reset(0);
+	check("reset ends wait", 0, core->busy);
+	core->reg.pc = SRAM_CODE;
+	run(9);
+	check("wfi ends wait", 0, core->busy);
+	check("wfi halts", TRUE, core->is_halt);
+	intc_set_local_interrupt(0, 3, TRUE);
+	check("woken", FALSE, core->is_halt);
+	cpu_reset(0);
+	core->reg.pc = SRAM_CODE + 4;
+	check("single wfi", STD_E_OK, cpu_supply_clock(0));
+	check("single wfi ends wait", 0, core->busy);
+	cpu_reset(0);
+	device->clocks_per_instruction = 1;
 }
 
 static void check_misaligned(uint32 address)
@@ -802,6 +848,7 @@ int main(void)
 	check_pmp();
 	check_counters();
 	check_fetch_and_wfi();
+	check_wait();
 	check_misaligned(SRAM_DATA + 1U);
 	check_misaligned(SRAM_DATA + SRAM_SIZE - 1U);
 	check_interrupts();

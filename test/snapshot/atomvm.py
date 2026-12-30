@@ -11,6 +11,8 @@ import tempfile
 
 # ms: the mask ROM, the bootloader, the check of the image, then the start of ESP-IDF and AtomVM
 TIMES = [5, 60, 200, 300, 330, 350, 365, 380, 390, 400, 410]
+# Allow the slower boot to reach the final UART line after the last save.
+END = 500
 CLOCKS_PER_MS = 160000
 
 
@@ -18,9 +20,8 @@ def files(directory):
     return {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
 
 
-def compare(exe, memory, tree, flash, rom, skip, times, done, coming):
+def compare(exe, memory, tree, flash, rom, skip, times, end, done, coming):
     """Save at all times but the last, and restore each. done is in the console at the end, coming in each rest."""
-    end = times[-1] + 20
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         work = Path(directory)
         config = work / "device.txt"
@@ -59,7 +60,7 @@ def compare(exe, memory, tree, flash, rom, skip, times, done, coming):
 
 
 def main():
-    raise SystemExit(compare(*sys.argv[1:], TIMES, b"AtomVM finished with return value: ok", b"hello_world") != 0)
+    raise SystemExit(compare(*sys.argv[1:], TIMES, END, b"AtomVM finished with return value: ok", b"hello_world") != 0)
 
 
 if __name__ == "__main__":

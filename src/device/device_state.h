@@ -52,6 +52,9 @@ typedef struct TargetDeviceState {
 	char plugin_mappings[MAX_PLUGINS][MAX_PLUGIN_MAPPING];
 #if CPU_CONFIG_ESP32C3
 	std_bool has_plugins;
+	std_bool system_reset_requested;
+	std_bool cpu_reset_requested;
+	uint64 clocks_per_instruction;
 	AthrillEsp32c3Intmtx esp32c3_intc;
 	std_bool intc_mapped;
 	/* MMIO registration can move the region table. */

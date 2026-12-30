@@ -1,6 +1,6 @@
 # Copyright 2026 Hakoniwa Laboratory
 # SPDX-License-Identifier: MIT
-"""AtomVM on the ESP32-C3 in the network of the model: wifi.erl.
+"""AtomVM on the ESP32-C3 in the network of the model: wifi.erl, compiled by build-wifi.sh.
 
 wifi.py <athrill3> <memory map> <device tree> <flash image with AtomVM> <ELF of the mask ROM> run|snapshot
 
@@ -9,21 +9,19 @@ neither with another name nor if it asks for a password.
 snapshot: restored at moments of all that, it goes on as if nothing had happened.
 """
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
 
 sys.path.append(str(Path(__file__).resolve().parent.parent / "snapshot"))
 import atomvm  # noqa: E402
-import avm  # noqa: E402
 
 PROGRAM = 0x210000
-SKIPPED = 77
+PREBUILT = Path(__file__).resolve().parent.parent / "prebuilt"
 LINES = [b"joined", b"{address,{192,168,77,2}}", b"udp_done", b"tcp_done", b"AtomVM finished with return value: ok"]
 END_MS = 10000
 # From before the search for the network to the end of the TCP connection
-TIMES = [900, 1465, 1470, 1475, 1480, 1500, 2000, 2520, 2560, 2700, 3500, 4500, 5000, 5500, 6000, 6600]
+TIMES = [900, 1205, 1210, 1215, 1220, 1240, 1800, 2240, 2280, 2450, 3200, 4200, 4700, 5200, 5700, 6400]
 
 
 def console(exe, memory, tree, flash, rom, skip, config):
@@ -37,29 +35,25 @@ def console(exe, memory, tree, flash, rom, skip, config):
 
 def main():
     exe, memory, tree, image, rom, what = sys.argv[1:]
-    erlc = shutil.which("erlc")
-    if not erlc:
-        print("erlc, the compiler of Erlang, is not installed")
-        raise SystemExit(SKIPPED)
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         work = Path(directory)
 
-        def program(name, ssid, password):
-            pack = avm.compile_module(erlc, Path(__file__).with_name("wifi.erl"), work, SSID=ssid, PSK=password)
+        def program(name):
             flash = work / f"{name}.bin"
-            flash.write_bytes(Path(image).read_bytes()[:PROGRAM].ljust(PROGRAM, b"\xff") + pack)
+            flash.write_bytes(Path(image).read_bytes()[:PROGRAM].ljust(PROGRAM, b"\xff")
+                              + (PREBUILT / f"{name}.avm").read_bytes())
             return flash
 
-        flash = program("open", "myssid", "")
+        flash = program("wifi")
         if what == "snapshot":
-            raise SystemExit(atomvm.compare(exe, memory, tree, flash, rom, 1, TIMES, b"tcp_done", b"tcp_done") != 0)
+            raise SystemExit(atomvm.compare(exe, memory, tree, flash, rom, 1, TIMES, END_MS, b"tcp_done", b"tcp_done") != 0)
         text = [console(exe, memory, tree, flash, rom, skip, work / "open.txt") for skip in (1, 1, 0)]
         lines = text[0].splitlines()
         print(f"joined, address, UDP, TCP: {[line in lines for line in LINES]}")
         print(f"the same again: {text[1] == text[0]}, without clock skipping: {text[2] == text[0]}")
         good = all(line in lines for line in LINES) and text[0] == text[1] == text[2]
-        for name, ssid, password in [("other name", "other", ""), ("password", "myssid", "a password")]:
-            lines = console(exe, memory, tree, program("other", ssid, password), rom, 1, work / "other.txt").splitlines()
+        for name in ("wifi-other-name", "wifi-password"):
+            lines = console(exe, memory, tree, program(name), rom, 1, work / "other.txt").splitlines()
             stayed = b"not_joined" in lines and b"joined" not in lines
             print(f"{name}: {'does not join' if stayed else 'FAILED'}")
             good = good and stayed

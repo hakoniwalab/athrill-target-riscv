@@ -21,16 +21,15 @@ void fp_dirty(TargetCoreType *core);
 uint32 fp_read(TargetCoreType *core, uint8 reg);
 void fp_write(TargetCoreType *core, uint8 reg, uint32 bits);
 int set_rounding(TargetCoreType *core, const RiscvDecodedInsn *decoded);
-int fp_finish(TargetCoreType *core, const RiscvDecodedInsn *decoded, uint32 bits);
+/* flags: what fp_host_end() gave. */
+int fp_finish(TargetCoreType *core, const RiscvDecodedInsn *decoded, uint32 bits, uint32 flags);
 uint32 rmm_adjust(double exact_high, double exact_low, uint32 rounded_bits);
 
 /*
- * The host's floating-point exception flags around one guest operation:
- * fp_host_clear_flags() before it, fp_host_flags() after it gives the
- * flags it raised as fflags bits. On AArch64 they are the FPSR's
- * cumulative bits, read and written directly (the libm calls cost more
- * than the operation); elsewhere <fenv.h>. Called only around volatile
- * float operations, which keeps the order.
+ * The host's floating-point exception flags as fflags bits. On AArch64 they
+ * are the FPSR's cumulative bits, read and written directly (the libm calls
+ * cost more than the operation); elsewhere <fenv.h>. Only the functions below
+ * use these two: a compiler may move a calculation across them.
  */
 #if defined(__aarch64__)
 #define FP_HOST_FPSR_FLAGS 0x9fULL	/* IOC DZC OFC UFC IXC, IDC */
@@ -98,5 +97,63 @@ static inline uint32 fp_host_flags(void)
 	return flags;
 }
 #endif
+
+/*
+ * The entrance and the exit of a calculation on the host whose flags count.
+ * Compilers take a calculation for free of side effects (GCC ignores "#pragma
+ * STDC FENV_ACCESS"), so they may move it before the clearing or after the
+ * reading of the flags, and another one in between.
+ *
+ * Every value goes through FP_HOST_PASS(): no instruction, but the compiler
+ * must take the value for a new one, made at this point. So a calculation with
+ * the values of fp_host_begin() comes after the clearing (and after the
+ * setting of the rounding mode), one whose result goes into fp_host_end()
+ * comes before the reading, and one with the values after that comes later.
+ */
+#if !defined(__GNUC__)
+#define FP_HOST_PASS(type, value) do { volatile type passed = (value); (value) = passed; } while (0)
+#elif defined(__aarch64__)
+#define FP_HOST_PASS(type, value) __asm__ volatile("" : "+w"(value) : : "memory")
+#elif defined(__SSE2__)
+#define FP_HOST_PASS(type, value) __asm__ volatile("" : "+x"(value) : : "memory")
+#else
+#define FP_HOST_PASS(type, value) __asm__ volatile("" : "+m"(value) : : "memory")
+#endif
+
+static inline void fp_host_begin(float *left, float *right)
+{
+	fp_host_clear_flags();
+	FP_HOST_PASS(float, *left);
+	FP_HOST_PASS(float, *right);
+}
+
+static inline uint32 fp_host_end(float *result, float *left, float *right)
+{
+	uint32 flags;
+
+	FP_HOST_PASS(float, *result);
+	flags = fp_host_flags();
+	FP_HOST_PASS(float, *left);
+	FP_HOST_PASS(float, *right);
+	return flags;
+}
+
+/* The same for a conversion from an integer. */
+static inline uint64 fp_host_begin_integer(uint64 value)
+{
+	fp_host_clear_flags();
+#if defined(__GNUC__)
+	__asm__ volatile("" : "+r"(value) : : "memory");
+#else
+	FP_HOST_PASS(uint64, value);
+#endif
+	return value;
+}
+
+static inline uint32 fp_host_end_conversion(float *result)
+{
+	FP_HOST_PASS(float, *result);
+	return fp_host_flags();
+}
 
 #endif

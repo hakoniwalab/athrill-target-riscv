@@ -7,9 +7,11 @@
  * bare-metal selftests).
  */
 #include "cpu.h"
+#include "std_cpu_ops.h"
 #include "cpuemu_ops.h"
 #include "intc.h"
 #include "device.h"
+#include "target_host.h"
 #ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
 #include "athrill_machine_thread.h"
 #endif
@@ -18,11 +20,13 @@
 #ifdef ATHRILL_TARGET_HAS_STATE
 #include "machine/machine_state.h"
 #include "riscv_state.h"
-#include "athrill_device_if.h"
 #endif
 
 #include <stdio.h>
 #include <stdlib.h>
+#if defined(ATHRILL_TARGET_HAS_STATE) || CPU_CONFIG_ESP32C3
+#include "athrill_device_if.h"
+#endif
 #if CPU_CONFIG_ESP32C3
 #include "esp32c3_intc.h"
 #include "esp32c3_memory.h"
@@ -49,7 +53,7 @@ void target_cpu_state(const AthrillStateParts *parts)
 		return;
 	}
 #if CPU_CONFIG_ESP32C3
-	const AthrillStateIo *io = parts->begin(parts->context, "cpu", "", "riscv-esp32c3", 1U);
+	const AthrillStateIo *io = parts->begin(parts->context, "cpu", "", "riscv-esp32c3", 3U);
 #elif CPU_CONFIG_XLEN == 32
 	const AthrillStateIo *io = parts->begin(parts->context, "cpu", "", "riscv-rv32", 1U);
 #else
@@ -70,6 +74,18 @@ void target_cpu_state(const AthrillStateParts *parts)
 		riscv_core_state(core, io);
 		ATHRILL_STATE_BOOL(io, device, accessed);
 		ATHRILL_STATE_BYTES(io, device, serial_data);
+#if CPU_CONFIG_ESP32C3
+		std_bool system = ATHRILL_STATE_BOOL(io, device, system_reset_requested);
+		std_bool hart = ATHRILL_STATE_BOOL(io, device, cpu_reset_requested);
+		uint32 start = ATHRILL_STATE_U32(io, state, start_pc, UINT32_MAX);
+		if (system && hart) {
+			io->refuse(io->context, "conflicting reset requests");
+		}
+		/* The host configures the initial PC before checking a restore. */
+		if (start < 0x40000000U || (start & 1U) || start != state->start_pc) {
+			io->refuse(io->context, "invalid start address");
+		}
+#endif
 		if (io->mode == ATHRILL_STATE_SAVE) {
 			mpu_address_map.read_hint = 0U;
 			mpu_address_map.write_hint = 0U;
@@ -92,6 +108,16 @@ void target_device_state(const AthrillStateParts *parts)
 	if (device->runtime != NULL) {
 		athrill_device_state(device->runtime, parts);
 	}
+#if CPU_CONFIG_ESP32C3
+	if (parts->mode == ATHRILL_STATE_LOADED) {
+		const TargetCoreType *core = &virtual_cpu.cores[0].core;
+		if (core->previous_period > riscv_host_time_frequency_hz(NULL) ||
+		    (core->previous_period ? core->previous_period <= device->clocks_per_instruction :
+		     core->busy >= device->clocks_per_instruction)) {
+			parts->refuse(parts->context, "cpu", "", "invalid CPU wait");
+		}
+	}
+#endif
 }
 #endif
 
@@ -108,6 +134,60 @@ void riscv_device_fail(RiscvDeviceState *device)
 	exit(1);
 }
 
+#if CPU_CONFIG_ESP32C3
+void riscv_set_cpu_clock(void *target, uint64 hz)
+{
+	RiscvDeviceState *device = target;
+	uint64 base = riscv_host_time_frequency_hz(NULL);	/* the devices' time */
+	uint64 period = hz ? (base + hz / 2U) / hz : 0U;
+	device->clocks_per_instruction = period ? period : 1U;
+}
+
+void riscv_request_system_reset(void *target, uint32 reason)
+{
+	RiscvDeviceState *device = target;
+	(void)reason;
+	if (!device->failed) {
+		device->system_reset_requested = TRUE;
+		device->cpu_reset_requested = FALSE;
+		device->accessed = TRUE;
+	}
+}
+
+void riscv_request_cpu_reset(void *target, uint32 reason)
+{
+	RiscvDeviceState *device = target;
+	(void)reason;
+	if (!device->failed && !device->system_reset_requested) {
+		device->cpu_reset_requested = TRUE;
+		device->accessed = TRUE;
+	}
+}
+
+/* A request can arrive inside a decoded block or a model tick. Both have
+ * returned here, so it is safe to free the pages and reset the board. */
+static void apply_reset(RiscvDeviceState *device, DeviceClockType *clock)
+{
+	std_bool system = device->system_reset_requested;
+	device->system_reset_requested = FALSE;
+	device->cpu_reset_requested = FALSE;
+	if (system) {
+		esp32c3_intc_reset();
+		if (device->runtime != NULL && athrill_device_reset(device->runtime) != 0) {
+			riscv_device_fail(device);
+			return;
+		}
+	}
+	cpu_reset(0);
+	TargetCoreType *core = &virtual_cpu.cores[0].core;
+	core->reg.pc = virtual_cpu.target_state.start_pc;
+	core->reg.csr.mip = esp32c3_intc_pending(&device->esp32c3_intc);
+	clock->is_halt = FALSE;
+	clock->can_skip_clock = FALSE;
+	clock->min_intr_interval = 1U;
+}
+#endif
+
 void device_init(CpuType *cpu, DeviceClockType *clock)
 {
 	RiscvDeviceState *device = &cpu->target_state.device;
@@ -122,6 +202,9 @@ void device_init(CpuType *cpu, DeviceClockType *clock)
 #endif
 
 #if CPU_CONFIG_ESP32C3
+	device->system_reset_requested = FALSE;
+	device->cpu_reset_requested = FALSE;
+	device->clocks_per_instruction = 1U;
 	if (!esp32c3_memory_init()) {
 		riscv_device_fail(device);
 		return;
@@ -165,10 +248,21 @@ void device_supply_clock(DeviceClockType *clock)
 
 	clock->can_skip_clock = TRUE;
 	clock->min_intr_interval = DEVICE_CLOCK_MAX_INTERVAL;
+#if CPU_CONFIG_ESP32C3
+	if (device->failed) {
+		return;
+	}
+#endif
 	riscv_device_tree_tick(clock);
 	if (device->failed) {
 		return;
 	}
+#if CPU_CONFIG_ESP32C3
+	if (device->system_reset_requested || device->cpu_reset_requested) {
+		apply_reset(device, clock);
+		return;
+	}
+#endif
 #ifdef EXDEV_ENABLE
 #ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
 	if (!athrill_machine_is_process(device->machine)) {

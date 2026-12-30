@@ -160,12 +160,20 @@ void riscv_core_state(TargetCoreType *core, const AthrillStateIo *io)
 {
 	registers(&core->reg, io);
 	csrs(&core->reg.csr, io);
-	ATHRILL_STATE_BOOL(io, core, is_halt);
+	std_bool halted = ATHRILL_STATE_BOOL(io, core, is_halt);
 	ATHRILL_STATE_U64(io, core, internal_cycle);
 	ATHRILL_STATE_U64(io, core, internal_instret);
 #if CPU_CONFIG_ESP32C3
 	ATHRILL_STATE_BOOL(io, core, warned_trigger);
 	ATHRILL_STATE_BOOL(io, core, warned_counter);
+	/* The system model has yet to report the restored clock. */
+	uint64 busy = ATHRILL_STATE_U64(io, core, busy);
+	uint64 previous = ATHRILL_STATE_U64(io, core, previous_period);
+	if ((busy && halted) || (previous && (!busy || busy >= previous))) {
+		io->refuse(io->context, "invalid CPU wait");
+	}
+#else
+	(void)halted;
 #endif
 	if (io->mode == ATHRILL_STATE_SAVE) {
 		memset(&core->memory_window, 0, sizeof(core->memory_window));

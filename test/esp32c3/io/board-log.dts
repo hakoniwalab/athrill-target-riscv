@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: MIT
+ * board.dts, and the test device of pin_log.c, which prints when GPIO 5, 9 and 2 change.
+ */
+#include "board.dts"
+
+/ {
+	pin-log {
+		compatible = "test,pin-log";
+		gpios = <&gpio 5 0>, <&gpio 9 0>, <&gpio 2 0>;
+		gpio-line-names = "GPIO5", "GPIO9", "GPIO2";
+	};
+};

@@ -8,9 +8,10 @@ athrill3 is stopped as soon as the expected line appears or the wall-clock
 timeout expires.
 """
 import argparse
-import selectors
+import queue
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -53,17 +54,23 @@ def run(args):
     if args.command:
         process.stdin.write(("\n".join(args.command) + "\n").encode())
         process.stdin.flush()
-    selector = selectors.DefaultSelector()
-    selector.register(process.stdout, selectors.EVENT_READ)
+    # A pipe cannot be waited for with a time limit on Windows, a queue can.
+    chunks = queue.Queue()
+
+    def read_output():
+        while chunk := process.stdout.read1(65536):
+            chunks.put(chunk)
+        chunks.put(b"")
+
+    threading.Thread(target=read_output, daemon=True).start()
     output = b""
     deadline = time.monotonic() + args.timeout
     expected = args.expect.encode()
     while time.monotonic() < deadline:
-        if not selector.select(timeout=0.2):
-            if process.poll() is not None:
-                break
-            continue
-        chunk = process.stdout.read1(65536)
+        try:
+            chunk = chunks.get(timeout=max(0.0, deadline - time.monotonic()))
+        except queue.Empty:
+            break
         if not chunk:
             break
         output += chunk

@@ -70,15 +70,25 @@ static const AthrillDeviceTargetOps target_ops = {
 	/* ABI 1.10 REQUIRED operations: target_host.c */
 	riscv_host_console_write, riscv_host_end_batch,
 #ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
-	NULL, console_read, NULL, NULL, restoring, changes_directory
+	.console_read = console_read,
+	.restoring = restoring,
+	.changes_directory = changes_directory,
+#endif
+#if CPU_CONFIG_ESP32C3
+	.request_system_reset = riscv_request_system_reset,
+	.request_cpu_reset = riscv_request_cpu_reset,
+#if ATHRILL_DEVICE_ABI_MINOR >= 39
+	.set_cpu_clock = riscv_set_cpu_clock,
+#endif
 #endif
 };
 
-/* Host-only values the Erbium models read (logged with the DTB's hash). */
+/* Host-only values the device runtime and the Erbium models read (logged with the DTB's hash). */
 static uint32 collect_host_values(RiscvDeviceState *device, AthrillDeviceHostValue values[MAX_HOST_VALUES])
 {
 	static const char *const keys[] = {
-		"DEVICE_CONFIG_ERBIUM_UART_RX_FILE", "DEVICE_CONFIG_ERBIUM_UART_TCP_PORT"
+		"DEVICE_CONFIG_ERBIUM_UART_RX_FILE", "DEVICE_CONFIG_ERBIUM_UART_TCP_PORT",
+		ATHRILL_DEVICE_TICK_SKIP_HOST_VALUE
 	};
 	uint32 count = 0U, i;
 	const char *value;

@@ -1,0 +1,92 @@
+# Builds Athrill with this target and runs the target's CTest tests, at the
+# commits of versions.txt. The programs of the tests are in test/prebuilt, so no
+# RISC-V compiler is needed. Not run here: the tests that need the firmware built
+# in Docker, NuttX, or the ESP32-C3's ROM and AtomVM (README.md), and the tests
+# of athrill-device, which has its own CI.
+name: ctest
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LIBYAML_COMMIT: 1ebd83d894d4fc476a23977e85a2164c28aadf6b
+
+jobs:
+  ctest:
+    name: ${{ matrix.os }}, ${{ matrix.chip }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15]
+        chip: [esp32c3, rv64]
+        include:
+          # Each line of builds is a build: its name and its options.
+          - chip: esp32c3
+            builds: |
+              machines -DRISCV_XLEN=32 -DRISCV_ESP32C3=ON -DATHRILL_ENABLE_MULTI_INSTANCE=ON -DATHRILL_DEVICE_ENABLE_TICK_SKIP=ON
+              single -DRISCV_XLEN=32 -DRISCV_ESP32C3=ON
+          # Erbium, and RV32 without a chip
+          - chip: rv64
+            builds: |
+              machines -DATHRILL_ENABLE_MULTI_INSTANCE=ON
+              jit -DATHRILL_ENABLE_JIT=ON
+              rv32 -DRISCV_XLEN=32
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          path: athrill-target-riscv
+      - name: The other sources
+        run: |
+          get() {
+            git init -q "$1"
+            git -C "$1" fetch -q --depth 1 "https://github.com/$2/$1.git" "$3"
+            git -C "$1" checkout -q --detach FETCH_HEAD
+          }
+          version() { awk -v name="$1" '$1 == name { print $2 }' athrill-target-riscv/versions.txt; }
+          get athrill toppers "$(version athrill)"
+          get athrill-device hakoniwalab "$(version athrill-device)"
+          get sljit zherczeg "$(version sljit)"
+          get libyaml yaml "$LIBYAML_COMMIT"
+      # On Windows the compiler is Zig, with the toolchain file of athrill-device.
+      - name: Zig and Ninja
+        if: runner.os == 'Windows'
+        run: |
+          python -m pip install --disable-pip-version-check ziglang==0.17.1 ninja
+          zig=$(python -c "import os, ziglang; print(os.path.join(os.path.dirname(ziglang.__file__), 'zig.exe').replace(os.sep, '/'))")
+          root=$(cygpath -m "$PWD")
+          echo "HOST_OPTIONS=-G Ninja -DATHRILL_ENABLE_LTO=OFF -DCMAKE_TOOLCHAIN_FILE=$root/athrill-device/cmake/zig-windows.cmake -DZIG_EXECUTABLE=$zig" >> "$GITHUB_ENV"
+      - name: Build and test
+        env:
+          BUILDS: ${{ matrix.builds }}
+        run: |
+          failed=
+          while read -r name options; do
+            if [ -z "$name" ] || { [ "$RUNNER_OS" = Windows ] && [ "$name" = jit ]; }; then
+              continue
+            fi
+            echo "::group::$name: build"
+            built=yes
+            { cmake -S athrill-target-riscv -B "build-$name" -DCMAKE_BUILD_TYPE=Release -DRISCV_DEVICE_TESTS=OFF \
+              -DATHRILL_DEVICE_YAML_SOURCE_DIR="$PWD/libyaml" $options $HOST_OPTIONS < /dev/null &&
+              cmake --build "build-$name" --parallel 4 < /dev/null; } || built=
+            echo "::endgroup::"
+            if [ -z "$built" ] || ! ctest --test-dir "build-$name" --output-on-failure < /dev/null; then
+              failed="$failed $name"
+            fi
+          done <<< "$BUILDS"
+          if [ -n "$failed" ]; then
+            echo "::error::failed:$failed"
+            exit 1
+          fi

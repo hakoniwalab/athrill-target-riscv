@@ -89,6 +89,38 @@ alignment. The chip requires aligned word accesses there.
 The board is `boards/esp32c3` of athrill-device. Its README says what is modelled
 and what only keeps its registers.
 
+### CPU clock
+
+`DEVICE_CPU_FREQ` sets the simulation clock in MHz. The ESP32-C3 starts at
+20 MHz. The system registers select the divided crystal, RC_FAST or the PLL
+at 80 or 160 MHz. This needs athrill-device ABI 1.39 and its system model.
+
+Each instruction runs on the first of N clocks, where N is the simulation
+frequency divided by the CPU frequency, rounded to the nearest integer
+with a minimum of one. A clock write uses the old rate. The next instruction
+uses the new one. Devices keep running during the wait. Interrupts are
+taken after it. A halt ends it immediately. The wait adds nothing to the
+instruction counters.
+
+In interactive mode (`-i`), `next` advances one simulation clock. At 20 MHz
+with `DEVICE_CPU_FREQ 160`, seven steps after an instruction leave the PC
+in place. `elaps` shows the instruction count and the simulation clocks.
+
+### Resets
+
+Software and watchdog resets restart the hart at the ELF entry. With the mask
+ROM this is the chip's reset vector. A program without the ROM starts again
+at its own entry with its RAM as it is. Flash, SRAM and RTC RAM retain their
+contents. A CPU reset leaves the devices and interrupt matrix running. Core
+and system resets also reset the matrix and board devices. RTC_CNTL records
+the cause, keeps STORE0 through CPU and core resets and clears it on a system
+reset. The RTC timer continues throughout. A CPU reset keeps the selected
+rate. Core and system resets restore 20 MHz. Every reset ends the wait.
+
+The request ends the instruction batch. The reset takes effect after the
+device tick, before the next instruction. The simulation clock continues
+and the `FINAL` instruction count starts again at each reset.
+
 ### Running an ESP-IDF or AtomVM image
 
 The start is that of the chip: the mask ROM loads the bootloader from the flash,
@@ -124,7 +156,12 @@ hello_world
 AtomVM finished with return value: ok
 ```
 
-`-t` counts clocks of 160 MHz. AtomVM needs about 64 million instructions up to here.
+The parts that wait for nothing need no tick. Build with
+`-DATHRILL_DEVICE_ENABLE_TICK_SKIP=ON` and add `DEVICE_CONFIG_DEVICE_TICK_SKIP 1`
+to leave these ticks out. Both are off by default.
+
+With these settings `-t` counts 160 MHz simulation clocks. The last AtomVM
+log line reaches the console after about 74 million clocks.
 The flash image is only read: what a program writes is gone at the end.
 
 CMake registers the test `firmware-esp32c3-atomvm` when `<build>/firmware` has
@@ -139,11 +176,67 @@ A small computer behind it gives an address and returns what it gets on port 7 o
 is the same.
 
 `test/esp32c3/wifi.erl` joins, sends data and checks what comes back. The tests `firmware-esp32c3-wifi` and, with
-`ATHRILL_ENABLE_MULTI_INSTANCE=ON`, `snapshot-esp32c3-wifi` need the files above and `erlc`, the compiler of Erlang. They also try another
-name and a password, which the program must not get in with.
+`ATHRILL_ENABLE_MULTI_INSTANCE=ON`, `snapshot-esp32c3-wifi` need the files above. They also try another name and a
+password, which the program must not get in with. `test/prebuilt` has the program packed.
 
 To reach the host and the Internet instead: [the board's README](https://github.com/hakoniwalab/athrill-device/blob/main/boards/esp32c3/README.md#wi-fi).
 There is no encryption yet. Use an empty password.
+
+### GPIO, PWM, I2C, ADC and SPI from AtomVM
+
+`test/esp32c3/io` has five Erlang programs that use AtomVM's own `gpio`, `ledc`, `i2c`, `esp_adc` and `spi`
+modules. They run on the same unchanged AtomVM. `test/prebuilt` has them packed (`.avm`), with their board.
+
+| Program | What it does | It prints |
+| --- | --- | --- |
+| `gpio_blink` | blinks a lamp on GPIO 5 and one on GPIO 2, waits for a button on GPIO 9 | `{pressed,9,low}` |
+| `pwm_fade` | 1 kHz on GPIO 5, a duty of 1/4 that fades to 3/4 in 100 ms | `{duty,768}` |
+| `i2c_talk` | asks a magnetometer (IST8310) for its number, writes and reads an EEPROM (24LC64) | `{who_am_i,{ok,<<16>>}}` |
+| `adc_read` | reads 0.55, 0.825, 1.65 and 3.3 V on GPIO 0 to 3, each with another attenuation | `{0,db_0,{ok,{2750,546}}}` |
+| `spi_talk` | writes and reads a 32 KiB FRAM with DMA, reads an A/D converter (MCP3204) | `{same,true,203}` |
+
+Start with the files of the last section. The program goes to the same place in the flash:
+
+```sh
+dd if=test/prebuilt/gpio_blink.avm of=flash.bin bs=65536 seek=33 conv=notrunc
+
+cat > device_config.txt <<EOF
+DEVICE_CONFIG_DEVICE_TREE test/prebuilt/esp32c3-io.dtb
+DEVICE_CONFIG_FLASH_main flash.bin
+DEVICE_CPU_FREQ 160
+DEBUG_FUNC_ENABLE_SKIP_CLOCK 1
+DEVICE_CONFIG_BUTTON_EVENTS {BUTTONS}
+EOF
+
+export BUTTONS=1500:boot:down,1600:boot:up
+athrill3 -c1 -m test/esp32c3/memory.txt -d device_config.txt -t320000000 esp32c3-rom.elf
+```
+
+```text
+Starting application...
+{button,high}
+{pressed,9,low}
+{pressed,9,high}
+done
+```
+
+`BUTTONS` says when the button is pressed and released, in milliseconds. `-t320000000` is two seconds.
+
+The board is [`board.dts`](test/esp32c3/io/board.dts): the ESP32-C3 of athrill-device with a few parts more. For other
+parts copy it, and compile it with `cpp` and `dtc` as `test/prebuilt/build.sh` does. For a program of your own you
+need `erlc`, from Erlang/OTP 27 or later:
+
+```sh
+erlc +r27 my_program.erl
+tools/avm_pack.py my_program.avm my_program.beam
+```
+
+- GPIO 4 to 7 belong to JTAG after a reset, on the chip as here. Call `gpio:init/1` before you use them as GPIO.
+- I2C and SPI chips are children of `i2c0` and `spi2` in the board. The pin numbers in the program do not choose them.
+- AtomVM numbers the chip select lines of SPI by the names of the devices, in alphabetical order.
+
+With the ROM and the image in `<build>/firmware` CMake registers `esp32c3-atomvm-<program>-skip-0`, and `-skip-1` with
+tick skipping. The tests also check the times of the pins, which `pin_log.c` prints.
 
 ### Test programs
 
@@ -153,11 +246,17 @@ There is no encryption yet. Use an empty password.
 test/esp32c3/build.sh <build>/firmware/esp32c3-uart-test.elf uart_test.c
 test/esp32c3/build.sh <build>/firmware/esp32c3-interrupt-test.elf interrupt_test.c
 test/esp32c3/build.sh <build>/firmware/esp32c3-batch-test.elf batch_test.c
+test/esp32c3/build.sh <build>/firmware/esp32c3-reset-test.elf reset_test.c
+test/esp32c3/build.sh <build>/firmware/esp32c3-clock-test.elf clock_test.c
 ```
 
 The tests `firmware-esp32c3-uart`, `firmware-esp32c3-interrupt` and `esp32c3-batch` take
 them from there, else from `test/prebuilt`. The batch test compares the console, final CPU
 state and end clock with one instruction per batch and counts device ticks.
+`esp32c3-reset` checks nine resets with clock skipping on and off and batch
+limits of 1, 7 and 1024 clocks. `esp32c3-clock` uses the same settings to
+check the CPU rate against SYSTIMER and `mpccr`, including interrupt and
+reset handling.
 
 ## Faster: a block JIT
 
@@ -309,6 +408,11 @@ ctest --test-dir build/riscv --output-on-failure
 ```
 
 Use `-DATHRILL_SOURCE_DIR=/path/to/athrill` for a non-sibling core checkout.
+`-DRISCV_DEVICE_TESTS=OFF` leaves out athrill-device's own tests.
+
+On Windows the compiler is [Zig](https://ziglang.org), with Ninja, a checkout of libyaml
+and the toolchain file of athrill-device: [the CI](.github/workflows/ctest.yml) has the
+commands. Not on Windows: `ATHRILL_ENABLE_JIT` (not tried) and GDB.
 The common `ATHRILL_ENABLE_EXDEV`, `ATHRILL_ENABLE_HAKONIWA`, and
 `ATHRILL_ENABLE_LTO` options are passed through to the core build.
 
