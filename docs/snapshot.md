@@ -20,6 +20,13 @@ The second run resumes in the middle of the start, even of a line, and
 prints `hello_world`.
 CTest `snapshot-esp32c3-atomvm-skip-0` and `-1` restore at ten moments, from the mask ROM to AtomVM.
 
+## Two machines with their I/O running
+
+`test/esp32c3/io_test.c` keeps GPIO, LEDC, I2C, SPI, DMA and ADC busy at the same time, driven by interrupts and
+without the ROM. CTest `snapshot-esp32c3-io-skip-0` and `-1` run two machines with it, whose buttons are pressed at
+different times. They save at 21 moments, restore 20 of them, and compare every file of the next save, both consoles
+and the end. The board is that of the [AtomVM programs](../README.md#gpio-pwm-i2c-adc-and-spi-from-atomvm).
+
 ## Try the SRAM guest
 
 The guest and its board are in `test/prebuilt`. The guest uses the same startup and

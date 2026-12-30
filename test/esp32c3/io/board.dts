@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: MIT
+ * The ESP32-C3 board of athrill-device with parts on its pins: a lamp, a button, voltages,
+ * two chips on I2C and two on SPI. Build it with test/prebuilt/build.sh.
+ */
+/dts-v1/;
+#include <esp32c3.dts>
+
+/ {
+	keys: gpio-keys {
+		compatible = "gpio-keys";
+
+		boot {
+			label = "boot";
+			linux,code = <28>;
+			gpios = <&gpio 9 1>;
+		};
+	};
+
+	/* Four voltages. The lamp on GPIO 5 adds 0.3 V to the first. */
+	light: light-sensors {
+		compatible = "athrill,raspimouse-light-sensors";
+		#io-channel-cells = <1>;
+		led-gpios = <&gpio 5 0>, <&gpio 18 0>, <&gpio 19 0>, <&gpio 8 0>;
+		athrill,ambient-microvolt = <550000 825000 1650000 3300000>;
+		athrill,reflection-microvolt = <300000 0 0 0>;
+	};
+};
+
+/* GPIO 0 to 3 */
+&adc {
+	io-channels = <&light 0>, <&light 1>, <&light 2>, <&light 3>;
+};
+
+&i2c0 {
+	eeprom@50 {
+		compatible = "microchip,24lc64";
+		reg = <0x50>;
+	};
+
+	magnetometer@e {
+		compatible = "isentek,ist8310";
+		reg = <0x0e>;
+	};
+};
+
+&spi2 {
+	adc@0 {
+		compatible = "microchip,mcp3204";
+		reg = <0>;
+		spi-max-frequency = <2000000>;
+		athrill,vref-microvolt = <3300000>;
+		value-source = <&light>;
+	};
+
+	memory@1 {
+		compatible = "infineon,fm25xxx";
+		reg = <1>;
+		spi-max-frequency = <40000000>;
+		size = <32768>;
+	};
+};
