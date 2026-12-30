@@ -13,19 +13,21 @@ def main():
     with tempfile.TemporaryDirectory(dir=".") as directory:
         settings = Path(directory) / "device.txt"
         for batch in (1, 7, 1024):
-            for skip in (0, 1):
+            for skip, ticks in ((0, 0), (1, 0), (0, 1), (1, 1)):
                 settings.write_text(Path(config).read_text() +
                                     f"DEBUG_FUNC_ENABLE_SKIP_CLOCK {skip}\n"
+                                    f"DEVICE_CONFIG_DEVICE_TICK_SKIP {ticks}\n"
                                     f"DEBUG_FUNC_MAX_BATCH_CLOCKS {batch}\n")
                 result = subprocess.run([exe, "-c1", "-m", memory, "-d", settings, "-t1600000", elf],
                                         capture_output=True, timeout=30)
                 final = re.search(rb"^FINAL minstret=(\d+) .* priv=3 halt=1 .* mcause=0x0+$", result.stderr, re.M)
-                label = f"batch={batch} skip={skip}"
+                label = f"batch={batch} skip={skip} ticks={ticks}"
                 output = result.stdout.partition(b"DEBUG_FUNC_FT_LOG_SIZE=")[2].partition(b"\n")[2]
                 console, _, timeout = output.partition(b"EXIT for timeout(")
                 # The reset guest ends in an unbounded sleep. The clock guest
                 # keeps a ten-clock timer deadline through its final sleep.
-                if (result.returncode != 1 or not final or not 0 < int(final[1]) < limit or
+                if (f"key=DEVICE_CONFIG_DEVICE_TICK_SKIP value={ticks}\n".encode() not in result.stdout + result.stderr or
+                        result.returncode != 1 or not final or not 0 < int(final[1]) < limit or
                         b"cannot reset" in result.stderr or
                         console != b"SELFTEST PASS\n" or
                         (program == "clock" and timeout != b"1600000).\n")):

@@ -156,6 +156,10 @@ hello_world
 AtomVM finished with return value: ok
 ```
 
+The parts that wait for nothing need no tick. Build with
+`-DATHRILL_DEVICE_ENABLE_TICK_SKIP=ON` and add `DEVICE_CONFIG_DEVICE_TICK_SKIP 1`
+to leave these ticks out. Both are off by default.
+
 With these settings `-t` counts 160 MHz simulation clocks. The last AtomVM
 log line reaches the console after about 74 million clocks.
 The flash image is only read: what a program writes is gone at the end.

@@ -83,11 +83,12 @@ static const AthrillDeviceTargetOps target_ops = {
 #endif
 };
 
-/* Host-only values the Erbium models read (logged with the DTB's hash). */
+/* Host-only values the device runtime and the Erbium models read (logged with the DTB's hash). */
 static uint32 collect_host_values(RiscvDeviceState *device, AthrillDeviceHostValue values[MAX_HOST_VALUES])
 {
 	static const char *const keys[] = {
-		"DEVICE_CONFIG_ERBIUM_UART_RX_FILE", "DEVICE_CONFIG_ERBIUM_UART_TCP_PORT"
+		"DEVICE_CONFIG_ERBIUM_UART_RX_FILE", "DEVICE_CONFIG_ERBIUM_UART_TCP_PORT",
+		ATHRILL_DEVICE_TICK_SKIP_HOST_VALUE
 	};
 	uint32 count = 0U, i;
 	const char *value;
