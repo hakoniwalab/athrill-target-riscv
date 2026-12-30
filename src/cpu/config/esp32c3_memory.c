@@ -51,6 +51,12 @@ std_bool esp32c3_share_memory(uint32 data_address, uint32 code_address, uint32 s
 	if (data->data == bytes) {
 		return TRUE;
 	}
+#ifdef ATHRILL_ENABLE_MULTI_INSTANCE
+	RiscvDeviceState *device = &virtual_cpu.target_state.device;
+	if (device->shared_count >= sizeof(device->shared_regions) / sizeof(device->shared_regions[0])) {
+		return FALSE;
+	}
+#endif
 	/* Check the loaded segments before changing either buffer. */
 	for (i = 0U; i < size; i++) {
 		if (data->data[i] != 0U && bytes[i] != 0U && data->data[i] != bytes[i]) {
@@ -64,6 +70,9 @@ std_bool esp32c3_share_memory(uint32 data_address, uint32 code_address, uint32 s
 			bytes[i] = data->data[i];
 		}
 	}
+#ifdef ATHRILL_ENABLE_MULTI_INSTANCE
+	device->shared_regions[device->shared_count++] = (uint32)(data - mpu_address_map.dynamic_map);
+#endif
 	free(data->data);
 	data->data = bytes;
 	return TRUE;
@@ -84,12 +93,24 @@ std_bool esp32c3_device_write(uint32 address, const void *data, uint32 size)
 	return TRUE;
 }
 
-void esp32c3_memory_init(void)
+std_bool esp32c3_memory_init(void)
 {
 	/* TRM 3.3.2: SRAM 1, ROM 1 and the flash window each have a data and an instruction address. */
-	if (!esp32c3_share_memory(ESP32C3_SRAM1_DATA, ESP32C3_SRAM1_CODE, ESP32C3_SRAM1_SIZE) ||
-		!esp32c3_share_memory(0x3ff00000U, 0x40040000U, 128U * 1024U) ||
-		!esp32c3_share_memory(ESP32C3_FLASH_DATA, ESP32C3_FLASH_CODE, ESP32C3_FLASH_SIZE)) {
-		exit(1);
+	return esp32c3_share_memory(ESP32C3_SRAM1_DATA, ESP32C3_SRAM1_CODE, ESP32C3_SRAM1_SIZE) &&
+		esp32c3_share_memory(0x3ff00000U, 0x40040000U, 128U * 1024U) &&
+		esp32c3_share_memory(ESP32C3_FLASH_DATA, ESP32C3_FLASH_CODE, ESP32C3_FLASH_SIZE);
+}
+
+#ifdef ATHRILL_ENABLE_MULTI_INSTANCE
+void esp32c3_release_memory(void)
+{
+	RiscvDeviceState *device = &virtual_cpu.target_state.device;
+	MpuAddressRegionType *regions = mpu_address_map.dynamic_map;
+
+	/* The core frees each region. Only the instruction region owns the buffer. */
+	while (device->shared_count != 0U) {
+		uint32 index = device->shared_regions[--device->shared_count];
+		regions[index].data = NULL;
 	}
 }
+#endif

@@ -6,8 +6,8 @@
 #ifndef ATHRILL_RISCV_DEVICE_ACCESS_H
 #define ATHRILL_RISCV_DEVICE_ACCESS_H
 
-#include "std_types.h"
+#include "cpu.h"
 
-extern std_bool riscv_device_accessed;
+#define riscv_device_accessed (virtual_cpu.target_state.device.accessed)
 
 #endif

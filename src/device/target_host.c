@@ -29,34 +29,15 @@
 #include "mpu.h"
 #include "target_cpu.h"
 
-#include <fcntl.h>
+#include "athrill_machine_thread.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
-#define MAX_MMIO_ADAPTERS 64U
-#define MAX_HOST_VALUES 32U
 #define DEFAULT_CPU_FREQUENCY_MHZ 200U
 
 /* An interrupt line: a PLIC source, or with this bit a mip bit. */
 #define IRQ_LOCAL 0x100000000ULL
-
-typedef struct {
-	const AthrillDeviceMmioOps *ops;
-	void *instance;
-	uint32 region_index;
-	std_bool active;
-} MmioAdapter;
-
-static MmioAdapter mmio[MAX_MMIO_ADAPTERS];
-
-typedef struct {
-	char key[64];
-	char value[32];
-} NumericHostValue;
-static NumericHostValue numeric_host_values[MAX_HOST_VALUES];
-static uint32 numeric_host_value_count;
 
 static MmioAdapter *mmio_of(MpuAddressRegionType *region)
 {
@@ -135,6 +116,7 @@ static Std_ReturnType mmio_pointer(MpuAddressRegionType *region, CoreIdType core
 	(void)data;
 	return STD_E_INVALID;
 }
+/* The MPU takes a non-const pointer to this shared dispatch table. */
 static MpuAddressRegionOperationType mmio_region_ops = {
 	mmio_get8, mmio_get16, mmio_get32, mmio_put8, mmio_put16, mmio_put32, mmio_pointer
 };
@@ -145,36 +127,36 @@ sint32 riscv_host_mmio_register(void *context, uint64 address, uint64 size,
 {
 	uint32 i;
 	MpuAddressRegionType *maps;
-	(void)context;
+	RiscvDeviceState *device = context;
 	if (size == 0U || address + size < address) {
 		return -1;
 	}
 	for (i = 0U; i < MAX_MMIO_ADAPTERS; i++) {
-		if (!mmio[i].active) {
+		if (!device->mmio[i].active) {
 			break;
 		}
 	}
 	if (i == MAX_MMIO_ADAPTERS) {
 		return -1;
 	}
-	mmio[i].ops = ops;
-	mmio[i].instance = instance;
-	mmio[i].active = TRUE;
+	device->mmio[i].ops = ops;
+	device->mmio[i].instance = instance;
+	device->mmio[i].active = TRUE;
 	maps = realloc(mpu_address_map.dynamic_map, sizeof(*maps) * (mpu_address_map.dynamic_map_num + 1U));
 	if (maps == NULL) {
-		mmio[i].active = FALSE;
+		device->mmio[i].active = FALSE;
 		return -1;
 	}
 	mpu_address_map.dynamic_map = maps;
-	mmio[i].region_index = mpu_address_map.dynamic_map_num;
-	maps[mmio[i].region_index].type = DEVICE;
-	maps[mmio[i].region_index].is_malloc = FALSE;
-	maps[mmio[i].region_index].permission = MPU_ADDRESS_REGION_PERM_ALL;
-	maps[mmio[i].region_index].start = (AthrillAddrType)address;
-	maps[mmio[i].region_index].size = (AthrillAddrType)size;
-	maps[mmio[i].region_index].mask = MPU_ADDRESS_REGION_MASK_ALL;
-	maps[mmio[i].region_index].data = (uint8 *)&mmio[i];
-	maps[mmio[i].region_index].ops = &mmio_region_ops;
+	device->mmio[i].region_index = mpu_address_map.dynamic_map_num;
+	maps[device->mmio[i].region_index].type = DEVICE;
+	maps[device->mmio[i].region_index].is_malloc = FALSE;
+	maps[device->mmio[i].region_index].permission = MPU_ADDRESS_REGION_PERM_ALL;
+	maps[device->mmio[i].region_index].start = (AthrillAddrType)address;
+	maps[device->mmio[i].region_index].size = (AthrillAddrType)size;
+	maps[device->mmio[i].region_index].mask = MPU_ADDRESS_REGION_MASK_ALL;
+	maps[device->mmio[i].region_index].data = (uint8 *)&device->mmio[i];
+	maps[device->mmio[i].region_index].ops = &mmio_region_ops;
 	mpu_address_map.dynamic_map_num++;
 	token->value = (uint64)i + 1U;
 	return 0;
@@ -183,15 +165,15 @@ sint32 riscv_host_mmio_register(void *context, uint64 address, uint64 size,
 void riscv_host_mmio_unregister(void *context, AthrillDeviceMmioToken token)
 {
 	uint64 i = token.value;
-	(void)context;
+	RiscvDeviceState *device = context;
 	if (i == 0U || i > MAX_MMIO_ADAPTERS) {
 		return;
 	}
 	i--;
-	if (mmio[i].active) {
-		mmio[i].active = FALSE;
-		if (mmio[i].region_index < mpu_address_map.dynamic_map_num) {
-			mpu_address_map.dynamic_map[mmio[i].region_index].size = 0U;
+	if (device->mmio[i].active) {
+		device->mmio[i].active = FALSE;
+		if (device->mmio[i].region_index < mpu_address_map.dynamic_map_num) {
+			mpu_address_map.dynamic_map[device->mmio[i].region_index].size = 0U;
 		}
 	}
 }
@@ -337,26 +319,7 @@ sint32 riscv_host_memory_write(void *context, uint64 address, const void *data, 
 /* A device configuration string, without the lookup's echo on stdout. */
 Std_ReturnType riscv_host_config_string(const char *key, char **value)
 {
-	int saved_stdout, null_fd;
-	Std_ReturnType result;
-	(void)fflush(stdout);
-	saved_stdout = dup(STDOUT_FILENO);
-	null_fd = open("/dev/null", O_WRONLY);
-	if (saved_stdout < 0 || null_fd < 0 || dup2(null_fd, STDOUT_FILENO) < 0) {
-		if (saved_stdout >= 0) {
-			close(saved_stdout);
-		}
-		if (null_fd >= 0) {
-			close(null_fd);
-		}
-		return cpuemu_get_devcfg_string(key, value);
-	}
-	result = cpuemu_get_devcfg_string(key, value);
-	(void)fflush(stdout);
-	(void)dup2(saved_stdout, STDOUT_FILENO);
-	(void)close(saved_stdout);
-	(void)close(null_fd);
-	return result;
+	return athrill_machine_get_devcfg_string(athrill_current_thread_machine(), key, value, FALSE);
 }
 
 sint32 riscv_host_value(void *context, const char *key, const char **value)
@@ -364,31 +327,42 @@ sint32 riscv_host_value(void *context, const char *key, const char **value)
 	char *configured = NULL;
 	uint32 number;
 	uint32 i;
-	(void)context;
+	RiscvDeviceState *device = context;
+
 	if (key == NULL || value == NULL) {
 		return -1;
 	}
+#ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
+	if (strcmp(key, ATHRILL_DEVICE_MACHINE_INDEX_HOST_VALUE) == 0) {
+		*value = device->machine_index;
+		return 0;
+	}
+	if (strcmp(key, ATHRILL_DEVICE_INDEPENDENT_HOST_VALUE) == 0) {
+		*value = athrill_machine_is_process(device->machine) ? "0" : "1";
+		return 0;
+	}
+#endif
 	if (riscv_host_config_string(key, &configured) == STD_E_OK) {
 		*value = configured;
 		return 0;
 	}
-	for (i = 0U; i < numeric_host_value_count; i++) {
-		if (strcmp(numeric_host_values[i].key, key) == 0) {
-			*value = numeric_host_values[i].value;
+	for (i = 0U; i < device->numeric_host_value_count; i++) {
+		if (strcmp(device->numeric_host_values[i].key, key) == 0) {
+			*value = device->numeric_host_values[i].value;
 			return 0;
 		}
 	}
 	if ((cpuemu_get_devcfg_value(key, &number) != STD_E_OK &&
 	     cpuemu_get_devcfg_value_hex(key, &number) != STD_E_OK) ||
-	    numeric_host_value_count >= MAX_HOST_VALUES ||
-	    strlen(key) >= sizeof(numeric_host_values[0].key)) {
+	    device->numeric_host_value_count >= MAX_HOST_VALUES ||
+	    strlen(key) >= sizeof(device->numeric_host_values[0].key)) {
 		return -1;
 	}
-	strcpy(numeric_host_values[numeric_host_value_count].key, key);
-	snprintf(numeric_host_values[numeric_host_value_count].value,
-		sizeof(numeric_host_values[0].value), "%u", number);
-	*value = numeric_host_values[numeric_host_value_count].value;
-	numeric_host_value_count++;
+	strcpy(device->numeric_host_values[device->numeric_host_value_count].key, key);
+	snprintf(device->numeric_host_values[device->numeric_host_value_count].value,
+		sizeof(device->numeric_host_values[0].value), "%u", number);
+	*value = device->numeric_host_values[device->numeric_host_value_count].value;
+	device->numeric_host_value_count++;
 	return 0;
 }
 
@@ -398,16 +372,17 @@ sint32 riscv_host_console_write(void *context, uint32 channel, uint8 data)
 	if (channel > 0xFFU) {
 		return -1;
 	}
+#ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
+	RiscvDeviceState *device = context;
+	if (!athrill_machine_is_process(device->machine)) {
+		return athrill_machine_console_write(device->machine, channel, data);
+	}
+#endif
 	return dbg_serial_putchar((uint8)channel, data) ? 0 : -1;
 }
 
 void riscv_host_end_batch(void *context)
 {
-	(void)context;
-	riscv_device_accessed = TRUE;
-}
-
-void riscv_host_reset_values(void)
-{
-	numeric_host_value_count = 0U;
+	RiscvDeviceState *device = context;
+	device->accessed = TRUE;
 }

@@ -24,9 +24,10 @@
 #define FLASH_BASE 0x42000000U
 #define FLASH_BLOCK_SIZE (64U * 1024U)
 
-std_bool riscv_device_accessed;
+#ifndef ATHRILL_ENABLE_MULTI_INSTANCE
 MpuAddressMapType mpu_address_map;
-static TargetCoreType *const core = &virtual_cpu.cores[0].core;
+#endif
+static TargetCoreType *core;
 static unsigned failures;
 
 int cpu_config_get_core_id_num(void)
@@ -772,6 +773,7 @@ static void check_memory(void)
 
 int main(void)
 {
+	core = &virtual_cpu.cores[0].core;
 	MpuAddressRegionType regions[] = {
 		{.type = GLOBAL_MEMORY, .start = SRAM_DATA, .size = SRAM_SIZE},
 		{.type = GLOBAL_MEMORY, .start = SRAM_CODE, .size = SRAM_SIZE},

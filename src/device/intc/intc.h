@@ -8,7 +8,6 @@
 #define INTC_PLIC_SOURCE_MIN 1U
 #define INTC_PLIC_SOURCE_MAX 6U
 
-extern uint8 intc_plic_data[0x200008];
 extern MpuAddressRegionOperationType intc_plic_ops;
 
 void intc_reset(void);

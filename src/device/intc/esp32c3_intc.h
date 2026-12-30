@@ -10,9 +10,6 @@
 #define ESP32C3_INTC_FROM_CPU 0x600c0028U
 #define ESP32C3_INTC_FROM_CPU_SIZE 16U
 
-/* The interrupt controller of the CPU. Its fields and mip are what a snapshot has to keep of it. */
-extern AthrillEsp32c3Intmtx esp32c3_intc;
-
 /* Maps the registers, once. FALSE when the address map has no room. */
 std_bool esp32c3_intc_init(void);
 void esp32c3_intc_reset(void);

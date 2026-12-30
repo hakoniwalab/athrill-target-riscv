@@ -83,7 +83,8 @@ void fp_write(TargetCoreType *core, uint8 reg, uint32 bits)
 }
 
 /* The host rounding mode set_rounding() set last (-1: not set yet). */
-static int fp_host_round = -1;
+/* The host rounding mode belongs to the thread, even across machine runs. */
+static _Thread_local int fp_host_round = -1;
 
 int set_rounding(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {

@@ -14,8 +14,7 @@
 #define HOST_MEMORY_SIZE 256U
 #include "common/host_memory_stub.h"
 
-std_bool riscv_device_accessed;
-static TargetCoreType *const core = &virtual_cpu.cores[0].core;
+static TargetCoreType *core;
 static unsigned failures;
 
 static void check(const char *name, uint64 expected, uint64 actual)
@@ -359,6 +358,7 @@ static void check_debugger(void)
 
 int main(void)
 {
+	core = &virtual_cpu.cores[0].core;
 	check_machine();
 	check_user();
 	check_counters();

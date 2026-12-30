@@ -1,12 +1,16 @@
 #include "riscv_decode.h"
 #include <stdlib.h>
+#include <stdatomic.h>
+#include <pthread.h>
 
 #define RISCV_OPCODE_COUNT 128U
 #define RISCV_FUNCT3_COUNT 8U
 
+/* All harts use the same instruction table. Publish its index once. */
+static pthread_once_t decode_once = PTHREAD_ONCE_INIT;
 static sint16 decode_heads[RISCV_OPCODE_COUNT][RISCV_FUNCT3_COUNT];
 static sint16 decode_links[128];
-static int decode_initialized;
+static atomic_bool decode_initialized;
 
 static RiscvReg sign_extend(RiscvReg value, uint32 width)
 {
@@ -156,7 +160,7 @@ static RiscvReg decode_immediate(uint32 instruction, uint8 kind)
 	}
 }
 
-void riscv_decode_init(void)
+static void build_decode_index(void)
 {
 	uint32 opcode;
 	uint32 funct3;
@@ -182,7 +186,12 @@ void riscv_decode_init(void)
 			decode_heads[opcode][funct3] = (sint16)index;
 		}
 	}
-	decode_initialized = 1;
+	atomic_store_explicit(&decode_initialized, 1, memory_order_release);
+}
+
+void riscv_decode_init(void)
+{
+	pthread_once(&decode_once, build_decode_index);
 }
 
 const RiscvDispatchEntry *riscv_decode(uint32 instruction)
@@ -193,7 +202,7 @@ const RiscvDispatchEntry *riscv_decode(uint32 instruction)
 	uint32 opcode = instruction & 127U;
 	const RiscvDispatchEntry *entry;
 
-	if (!decode_initialized) {
+	if (!atomic_load_explicit(&decode_initialized, memory_order_acquire)) {
 		riscv_decode_init();
 	}
 	/* OP-FP and the four fused opcodes contain several encodings whose rm

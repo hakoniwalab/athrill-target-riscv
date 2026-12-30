@@ -25,30 +25,18 @@
 #define PLIC_SOURCE_MASK 0x7eU
 #define MIP_MEIP 11U
 
-/*
- * Defined with an initializer, so it is ordinary zero-filled data and not a
- * tentative (common) definition: Apple ld gives a 2 MiB common symbol of a
- * byte type a 32 KiB alignment and then warns that it reduces it to the
- * segment maximum (toppers/athrill#83).
- */
-uint8 intc_plic_data[0x200008] = { 0U };
-
-static uint32 plic_pending;
-static uint32 plic_asserted;
-static uint32 plic_enable;
-static uint32 plic_active;
-static uint32 plic_threshold;
-
 static void intc_plic_update(void)
 {
-	uint32 eligible = plic_pending & plic_enable & PLIC_SOURCE_MASK;
+	RiscvPlic *plic = &virtual_cpu.target_state.device.plic;
+	uint32 eligible = plic->pending & plic->enable & PLIC_SOURCE_MASK;
 
 	intc_set_local_interrupt(0U, MIP_MEIP,
-	                         (eligible != 0U) && (plic_threshold < 1U));
+	                         (eligible != 0U) && (plic->threshold < 1U));
 }
 
 void intc_plic_set_source(uint32 source, std_bool level)
 {
+	RiscvPlic *plic = &virtual_cpu.target_state.device.plic;
 	uint32 bit;
 
 	if ((source < INTC_PLIC_SOURCE_MIN) || (source > INTC_PLIC_SOURCE_MAX)) {
@@ -56,22 +44,23 @@ void intc_plic_set_source(uint32 source, std_bool level)
 	}
 	bit = 1U << source;
 	if (level) {
-		plic_asserted |= bit;
-		if (plic_active != source) {
-			plic_pending |= bit;
+		plic->asserted |= bit;
+		if (plic->active != source) {
+			plic->pending |= bit;
 		}
 	} else {
-		plic_asserted &= ~bit;
+		plic->asserted &= ~bit;
 	}
 	intc_plic_update();
 }
 
 std_bool intc_plic_source_asserted(uint32 source)
 {
+	RiscvPlic *plic = &virtual_cpu.target_state.device.plic;
 	if ((source < INTC_PLIC_SOURCE_MIN) || (source > INTC_PLIC_SOURCE_MAX)) {
 		return FALSE;
 	}
-	return ((plic_asserted & (1U << source)) != 0U) ? TRUE : FALSE;
+	return ((plic->asserted & (1U << source)) != 0U) ? TRUE : FALSE;
 }
 
 int intc_raise_intr(uint32 intno)
@@ -96,13 +85,14 @@ int intc_raise_intr(uint32 intno)
 
 static uint32 intc_plic_claim(void)
 {
+	RiscvPlic *plic = &virtual_cpu.target_state.device.plic;
 	uint32 source;
 
 	for (source = INTC_PLIC_SOURCE_MIN;
 	     source <= INTC_PLIC_SOURCE_MAX; source++) {
-		if ((plic_pending & plic_enable & (1U << source)) != 0U) {
-			plic_pending &= ~(1U << source);
-			plic_active = source;
+		if ((plic->pending & plic->enable & (1U << source)) != 0U) {
+			plic->pending &= ~(1U << source);
+			plic->active = source;
 			intc_plic_update();
 			return source;
 		}
@@ -112,19 +102,20 @@ static uint32 intc_plic_claim(void)
 
 static uint32 intc_plic_read_register(AthrillAddrType address)
 {
+	RiscvPlic *plic = &virtual_cpu.target_state.device.plic;
 	uint32 offset = (uint32)(address - PLIC_BASE);
 
 	if (offset < 0x1cU) {
 		return ((offset / 4U) <= INTC_PLIC_SOURCE_MAX) ? 1U : 0U;
 	}
 	if (offset == PLIC_PENDING_OFFSET) {
-		return plic_pending;
+		return plic->pending;
 	}
 	if (offset == PLIC_ENABLE_OFFSET) {
-		return plic_enable;
+		return plic->enable;
 	}
 	if (offset == PLIC_THRESHOLD_OFFSET) {
-		return plic_threshold;
+		return plic->threshold;
 	}
 	if (offset == PLIC_CLAIM_OFFSET) {
 		return intc_plic_claim();
@@ -134,18 +125,19 @@ static uint32 intc_plic_read_register(AthrillAddrType address)
 
 static void intc_plic_write_register(AthrillAddrType address, uint32 value)
 {
+	RiscvPlic *plic = &virtual_cpu.target_state.device.plic;
 	uint32 offset = (uint32)(address - PLIC_BASE);
 
 	if (offset == PLIC_ENABLE_OFFSET) {
-		plic_enable = value & PLIC_SOURCE_MASK;
+		plic->enable = value & PLIC_SOURCE_MASK;
 	} else if (offset == PLIC_THRESHOLD_OFFSET) {
-		plic_threshold = value;
-	} else if ((offset == PLIC_CLAIM_OFFSET) && (value == plic_active)) {
-		uint32 bit = 1U << plic_active;
+		plic->threshold = value;
+	} else if ((offset == PLIC_CLAIM_OFFSET) && (value == plic->active)) {
+		uint32 bit = 1U << plic->active;
 
-		plic_active = 0U;
-		if ((plic_asserted & bit) != 0U) {
-			plic_pending |= bit;
+		plic->active = 0U;
+		if ((plic->asserted & bit) != 0U) {
+			plic->pending |= bit;
 		}
 	}
 	intc_plic_update();
@@ -205,6 +197,7 @@ static Std_ReturnType intc_plic_put32(MpuAddressRegionType *region,
 	return STD_E_OK;
 }
 
+/* The MPU takes a non-const pointer to this shared dispatch table. */
 MpuAddressRegionOperationType intc_plic_ops = {
 	intc_plic_get8,
 	intc_plic_get16,
@@ -217,11 +210,12 @@ MpuAddressRegionOperationType intc_plic_ops = {
 
 void intc_reset(void)
 {
-	plic_pending = 0U;
-	plic_asserted = 0U;
-	plic_enable = 0U;
-	plic_active = 0U;
-	plic_threshold = 0U;
-	memset(intc_plic_data, 0, sizeof(intc_plic_data));
+	RiscvPlic *plic = &virtual_cpu.target_state.device.plic;
+	plic->pending = 0U;
+	plic->asserted = 0U;
+	plic->enable = 0U;
+	plic->active = 0U;
+	plic->threshold = 0U;
+	memset(plic->data, 0, sizeof(plic->data));
 	intc_plic_update();
 }

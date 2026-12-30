@@ -147,6 +147,9 @@ typedef struct TargetCoreTypeTag {
      * it cannot overwrite a decoded instruction (riscv_decode_slot()).
      */
     uint64 decode_lo, decode_hi;
+#if CPU_CONFIG_ESP32C3
+	std_bool warned_trigger, warned_counter;
+#endif
 } TargetCoreType;
 
 static inline AthrillAddrType cpu_get_pc(const TargetCoreType *core) { return core->reg.pc; }
