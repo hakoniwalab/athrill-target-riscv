@@ -69,7 +69,13 @@ The option defaults to off. In `memory.txt`, map both addresses of each
 internal memory you use. SRAM 1 (384 KiB) starts at `0x3fc80000` and
 `0x40380000`. ROM 1 (128 KiB) starts at `0x3ff00000` and `0x40040000`.
 Each data-bus range needs its own region. The instruction-bus region can
-include ROM 0. The two addresses share the loaded bytes.
+include ROM 0. The two addresses share the loaded bytes. The flash window
+(8 MiB at `0x3c000000` and `0x42000000`) works the same way: map it as ROM.
+Only device models write it.
+
+The mask ROM uses CSRs that the Technical Reference Manual does not list:
+`ustatus`, `utvec`, `uepc` and `ucause`, which are only kept, and the
+performance counter registers at `0x800` to `0x802` too.
 
 Triggers never fire. The performance counter counts only CYCLE and INST.
 Interrupts are absent, so `wfi` waits indefinitely. The CPU GPIO CSRs have

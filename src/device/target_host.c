@@ -18,6 +18,9 @@
 #include "bus.h"
 #include "concrete_executor/target/dbg_target_serial.h"
 #include "cpuemu_ops.h"
+#if CPU_CONFIG_ESP32C3
+#include "esp32c3_memory.h"
+#endif
 #include "intc.h"
 #include "mmio_register.h"
 #include "mpu.h"
@@ -288,6 +291,11 @@ sint32 riscv_host_memory_write(void *context, uint64 address, const void *data, 
 {
 	uint32 i;
 	(void)context;
+#if CPU_CONFIG_ESP32C3
+	if (esp32c3_device_write((uint32)address, data, size)) {
+		return 0;
+	}
+#endif
 	if (size == 2U) {
 		uint16 v16;
 		memcpy(&v16, data, 2U);
