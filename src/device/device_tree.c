@@ -16,6 +16,9 @@
 #include "target_console_input.h"
 #include "machine/machine_state.h"
 #include "riscv_decode.h"
+#ifdef ATHRILL_ENABLE_JIT
+#include "riscv_jit.h"
+#endif
 #if CPU_CONFIG_ESP32C3
 #include "esp32c3_memory.h"
 #endif
@@ -256,13 +259,21 @@ void target_machine_finish(void)
 {
 	RiscvDeviceState *device = &virtual_cpu.target_state.device;
 
-	riscv_print_final_state(athrill_machine_diagnostics(device->machine));
+	FILE *stream = athrill_machine_diagnostics(device->machine);
+
+	riscv_print_final_state(stream);
+#ifdef ATHRILL_ENABLE_JIT
+	riscv_jit_report(stream);
+#endif
 	athrill_device_finish(device->runtime);
 }
 
 void target_machine_destroy(void)
 {
 	riscv_device_tree_destroy();
+#ifdef ATHRILL_ENABLE_JIT
+	riscv_jit_destroy();
+#endif
 	riscv_decode_cache_clear(&virtual_cpu.cores[0].core);
 #if CPU_CONFIG_ESP32C3
 	esp32c3_release_memory();

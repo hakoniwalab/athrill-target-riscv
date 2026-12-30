@@ -19,9 +19,6 @@ if(NOT RISCV_XLEN STREQUAL "32" AND NOT RISCV_XLEN STREQUAL "64")
 endif()
 set(ATHRILL_ADDRESS_WIDTH ${RISCV_XLEN} CACHE STRING "Athrill bus address width" FORCE)
 add_compile_definitions(CPU_CONFIG_XLEN=${RISCV_XLEN})
-if(ATHRILL_ENABLE_JIT AND ATHRILL_ENABLE_MULTI_INSTANCE)
-  message(FATAL_ERROR "RISC-V cannot combine ATHRILL_ENABLE_JIT with ATHRILL_ENABLE_MULTI_INSTANCE")
-endif()
 if(RISCV_XLEN STREQUAL "32")
   set(_riscv_erbium_default OFF)
   if(ATHRILL_ENABLE_JIT)
@@ -102,7 +99,7 @@ set(RISCV_INCLUDES
     "${ATHRILL_SRC_DIR}/debugger/executor" "${ATHRILL_SRC_DIR}/main"
     "${ATHRILL_TARGET_SOURCE_DIR}/cpu" "${ATHRILL_TARGET_SOURCE_DIR}/cpu/config"
     "${ATHRILL_TARGET_SOURCE_DIR}/cpu/cpu_dec" "${ATHRILL_TARGET_SOURCE_DIR}/cpu/cpu_exec"
-    "${ATHRILL_TARGET_SOURCE_DIR}/cpu/mpu"
+    "${ATHRILL_TARGET_SOURCE_DIR}/cpu/mpu" "${ATHRILL_TARGET_SOURCE_DIR}/cpu/jit"
     "${ATHRILL_TARGET_SOURCE_DIR}/device" "${ATHRILL_TARGET_SOURCE_DIR}/device/intc"
     "${ATHRILL_TARGET_SOURCE_DIR}/device/peripheral"
     "${ATHRILL_TARGET_SOURCE_DIR}/debugger/interaction/inc")
@@ -158,6 +155,9 @@ set(RISCV_CPU_SOURCES
   ${RISCV_CSR_SOURCES}
   ${RISCV_FPU_SOURCES}
   src/cpu/mpu/pmp.c)
+if(ATHRILL_ENABLE_JIT)
+  list(APPEND RISCV_CPU_SOURCES src/cpu/jit/riscv_jit.c)
+endif()
 
 add_library(athrill_riscv_cpu STATIC
   ${RISCV_CPU_SOURCES}
@@ -472,7 +472,11 @@ if(BUILD_TESTING)
         target_link_libraries(athrill-machine-test PRIVATE -Wl,--start-group
           ${RISCV_EXECUTABLE_LIBRARIES} -Wl,--end-group)
       endif()
-      foreach(mode pair repeat failure)
+      set(machine_modes pair repeat failure)
+      if(ATHRILL_ENABLE_JIT)
+        list(APPEND machine_modes repeat-jit repeat-mixed failure-jit)
+      endif()
+      foreach(mode IN LISTS machine_modes)
         add_test(NAME machines-${mode} COMMAND Python3::Interpreter -B
           "${CMAKE_CURRENT_SOURCE_DIR}/test/machine/run.py" ${mode}
           $<TARGET_FILE:athrill3> $<TARGET_FILE:athrill-machine-test> "${_machine_config}"

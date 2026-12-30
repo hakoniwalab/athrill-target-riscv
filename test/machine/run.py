@@ -1,8 +1,10 @@
 # Copyright 2026 Hakoniwa Laboratory
 # SPDX-License-Identifier: MIT
-"""Compare the console of each machine with its own run in isolation."""
+"""Compare each machine's console and final state with its run in isolation."""
 
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -10,7 +12,7 @@ import tempfile
 
 def command(memory, config, elf, log):
     return ["--machine", "-c1", "-m", memory, "-d", config,
-            "-t6000000", "--console-log", log, elf]
+            "-t6000000", "--console-log", log, "--log", f"{log}.diag", elf]
 
 
 def run(args):
@@ -19,42 +21,65 @@ def run(args):
         raise SystemExit(result.stdout.decode(errors="replace"))
 
 
-def compare(log, expected):
-    if log.read_bytes() != expected:
-        raise SystemExit(f"Console differs from the solo run in {log}")
+def output(log, jit):
+    diagnostics = Path(f"{log}.diag").read_bytes().splitlines()
+    final = [line for line in diagnostics if line.startswith(b"FINAL ")]
+    if len(final) != 1:
+        raise SystemExit(f"Expected one final state in {log}.diag: {diagnostics!r}")
+    reports = [line for line in diagnostics if line.startswith(b"INFO: JIT blocks run=")]
+    if jit:
+        if len(reports) != 1 or not re.match(rb"INFO: JIT blocks run=[1-9][0-9]* ", reports[0]):
+            raise SystemExit(f"Expected executed JIT blocks in {log}.diag: {reports!r}")
+    elif reports:
+        raise SystemExit(f"Unexpected JIT report in {log}.diag: {reports!r}")
+    return log.read_bytes(), final[0]
+
+
+def compare(log, jit, expected):
+    if output(log, jit) != expected:
+        raise SystemExit(f"Console or final state differs from the solo run in {log}")
 
 
 def main():
     mode, athrill, runner, config, memory_a, elf_a, memory_b, elf_b = sys.argv[1:]
+    rounds = int(os.environ.get("ATHRILL_MACHINE_TEST_ROUNDS", "20"))
+    if rounds < 1:
+        raise SystemExit("Expected at least one round")
+    jit_a = mode in ("repeat-jit", "repeat-mixed", "failure-jit")
+    jit_b = mode in ("repeat-jit", "failure-jit")
     with tempfile.TemporaryDirectory(dir=".") as directory:
         path = Path(directory)
         a, b = path / "a.log", path / "b.log"
-        first = command(memory_a, config, elf_a, a)
-        second = command(memory_b, config, elf_b, b)
+        jit_config = path / "jit.txt"
+        if jit_a:
+            jit_config.write_text(Path(config).read_text() + "\nDEVICE_CONFIG_RISCV_JIT 1\n")
+        config_a = jit_config if jit_a else config
+        config_b = jit_config if jit_b else config
+        first = command(memory_a, config_a, elf_a, a)
+        second = command(memory_b, config_b, elf_b, b)
         run([athrill, *first])
         run([athrill, *second])
-        expected = a.read_bytes(), b.read_bytes()
-        if expected[0] == expected[1] or any(b"SELFTEST PASS" not in log for log in expected):
-            raise SystemExit(f"Unexpected solo output {expected!r}")
-        a.unlink()
-        b.unlink()
+        expected_a, expected_b = output(a, jit_a), output(b, jit_b)
+        consoles = expected_a[0], expected_b[0]
+        if consoles[0] == consoles[1] or any(b"SELFTEST PASS" not in log for log in consoles):
+            raise SystemExit(f"Unexpected solo output {consoles!r}")
         if mode == "pair":
             run([athrill, *first, *second])
-        else:
-            first_config = config
-            if mode == "failure":
-                first_config = path / "bad.txt"
-                first_config.write_text("DEVICE_CONFIG_DEVICE_TREE missing.dtb\n")
-            run([runner, mode, memory_a, first_config, elf_a, a, memory_b, config, elf_b, b])
-        if mode == "pair":
-            compare(a, expected[0])
-            compare(b, expected[1])
-        elif mode == "failure":
-            compare(path / "b.log0", expected[1])
-        else:
-            for round_number in range(20):
-                compare(path / f"a.log{round_number}", expected[0])
-                compare(path / f"b.log{round_number}", expected[1])
+            compare(a, jit_a, expected_a)
+            compare(b, jit_b, expected_b)
+            return
+
+        failure = mode in ("failure", "failure-jit")
+        if failure:
+            config_a = path / "bad.txt"
+            config_a.write_text("DEVICE_CONFIG_DEVICE_TREE missing.dtb\n" +
+                                ("DEVICE_CONFIG_RISCV_JIT 1\n" if jit_a else ""))
+        run([runner, "failure" if failure else "repeat", memory_a, config_a, elf_a, a,
+             memory_b, config_b, elf_b, b, str(rounds)])
+        for round_number in range(1 if failure else rounds):
+            if not failure:
+                compare(path / f"a.log{round_number}", jit_a, expected_a)
+            compare(path / f"b.log{round_number}", jit_b, expected_b)
 
 
 if __name__ == "__main__":

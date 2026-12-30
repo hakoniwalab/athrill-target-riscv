@@ -21,6 +21,7 @@ typedef struct TargetCpuState {
 	uint32 trace_enabled;
 	uint64 trace_sequence;
 	std_bool final_registered;
+	struct RiscvJitState *jit;
 	RiscvDeviceState device;
 } TargetCpuStateType;
 

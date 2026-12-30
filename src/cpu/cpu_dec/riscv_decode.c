@@ -1,4 +1,7 @@
 #include "riscv_decode.h"
+#ifdef ATHRILL_ENABLE_JIT
+#include "riscv_jit.h"
+#endif
 #include <stdlib.h>
 #include <stdatomic.h>
 #include <pthread.h>
