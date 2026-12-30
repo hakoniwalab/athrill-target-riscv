@@ -91,13 +91,16 @@ static void check_machine(void)
 		uint32 reset;
 		uint32 written;
 	} registers[] = {
-		{"mstatus", 0x300U, 0U, 0x00201888U},
+		{"mstatus", 0x300U, 0U, 0x00201899U},
 		{"misa", 0x301U, RISCV_MISA32, RISCV_MISA32},
 		{"mtvec", 0x305U, 1U, 0xffffff01U},
 		{"mscratch", 0x340U, 0U, 0xffffffffU},
 		{"mepc", 0x341U, 0U, 0xfffffffeU},
 		{"mcause", 0x342U, 0U, 0x8000001fU},
 		{"mtval", 0x343U, 0U, 0xffffffffU},
+		{"utvec", 0x005U, 1U, 0xffffff01U},
+		{"uepc", 0x041U, 0U, 0xfffffffeU},
+		{"ucause", 0x042U, 0U, 0x8000001fU},
 		{"tcontrol", 0x7a5U, 0U, 0x88U},
 		{"mpcer", 0x7e0U, 0U, 0x7ffU},
 		{"mpcmr", 0x7e1U, 3U, 3U},
@@ -107,7 +110,7 @@ static void check_machine(void)
 	};
 	static const uint32 ids[] = {0x612U, 0x80000001U, 1U, 0U};
 	static const uint32 absent[] = {
-		0x001U, 0x100U, 0x302U, 0x303U, 0x304U, 0x306U, 0x30aU, 0x310U,
+		0x001U, 0x004U, 0x040U, 0x043U, 0x044U, 0x806U, 0x100U, 0x302U, 0x303U, 0x304U, 0x306U, 0x30aU, 0x310U,
 		0x320U, 0x323U, 0x344U, 0x3a4U, 0x3c0U, 0x723U, 0x7a3U,
 		0x7b0U, 0x7b1U, 0x7b2U, 0x7b3U, 0xb00U, 0xb02U, 0xb03U,
 		0xb80U, 0xb82U, 0xb83U, 0xc00U, 0xc01U, 0xc02U, 0xc80U,
@@ -153,6 +156,31 @@ static void check_machine(void)
 	read_csr("U-mode GPIO", 0x805U, 0x5aU);
 	check("still in U-mode", RISCV_PRIV_U, core->reg.privilege);
 	illegal("U-mode counter read", csr_insn(0x7e2U, 2U, 0U));
+}
+
+/* The mask ROM needs these, and the TRM does not list them. */
+static void check_unlisted_csrs(void)
+{
+	static const uint32 counters[][2] = {{0x7e0U, 0x800U}, {0x7e1U, 0x801U}, {0x7e2U, 0x802U}};
+	unsigned i;
+
+	cpu_reset(0);
+	read_csr("ustatus reset", 0x000U, 0U);
+	write_csr(0x300U, 0x1888U);
+	write_csr(0x000U, 0xffffffffU);
+	read_csr("ustatus fields", 0x000U, 0x11U);
+	read_csr("ustatus is part of mstatus", 0x300U, 0x1899U);
+	write_csr(0x300U, 0x10U);
+	read_csr("mstatus reaches ustatus", 0x000U, 0x10U);
+	write_csr(0x005U, 0x40000101U);
+	read_csr("utvec apart from mtvec", 0x305U, 1U);
+	write_csr(0x7e1U, 0U);
+	for (i = 0U; i < 3U; i++) {
+		write_csr(counters[i][0], 2U);
+		read_csr("counter at the user address", counters[i][1], 2U);
+		write_csr(counters[i][1], 1U);
+		read_csr("counter from the user address", counters[i][0], 1U);
+	}
 }
 
 static void check_triggers(void)
@@ -371,11 +399,6 @@ static void check_fetch_and_wfi(void)
 	core->reg.pc = SRAM_CODE + 4U;
 	run(1U);
 	check("wfi retires", 1U, core->reg.csr.mpccr);
-	intc_set_local_interrupt(0, 3U, TRUE);
-	intc_set_local_interrupt(0, 7U, TRUE);
-	intc_set_local_interrupt(0, 11U, TRUE);
-	check("mie", 0U, core->reg.csr.mie);
-	check("mip", 0U, core->reg.csr.mip);
 	check("no interrupt", FALSE, intc_take_interrupt(core, &cause));
 	check("still waiting", TRUE, cpu_is_halt(0));
 	check("waiting clock", STD_E_OK, cpu_supply_clock(0));
@@ -398,6 +421,43 @@ static void check_misaligned(uint32 address)
 	}
 	check("misaligned lw", RISCV_EXEC_RETIRED, execute(0x0000a183U));
 	check("loaded word", 0x12345678U, core->reg.x[3]);
+}
+
+static void check_interrupts(void)
+{
+	uint32 cause = 0U;
+
+	cpu_reset(0);
+	mpu_put_data32(0, SRAM_CODE, 0x10500073U); /* wfi */
+	mpu_put_data32(0, SRAM_CODE + 4U, 0x00100293U); /* addi x5, x0, 1 */
+	write_csr(0x305U, SRAM_CODE + 0x100U);
+	core->reg.pc = SRAM_CODE;
+	run(1U);
+	check("waits", TRUE, cpu_is_halt(0));
+	intc_set_local_interrupt(0, 27U, TRUE);
+	check("an interrupt ends the wait", FALSE, cpu_is_halt(0));
+	check("mstatus.MIE is off", FALSE, intc_take_interrupt(core, &cause));
+	run(1U);
+	check("the next instruction runs", 1U, core->reg.x[5]);
+	write_csr(0x300U, 8U);
+	core->reg.pc = SRAM_CODE + 4U;
+	run(1U);
+	check("vector", SRAM_CODE + 0x100U + 4U * 27U, core->reg.pc);
+	read_csr("mcause", 0x342U, 0x8000001bU);
+	read_csr("mepc", 0x341U, SRAM_CODE + 4U);
+	read_csr("MIE saved", 0x300U, 0x1880U);
+	intc_set_local_interrupt(0, 27U, FALSE);
+	write_csr(0x300U, 8U);
+	check("gone", FALSE, intc_take_interrupt(core, &cause));
+	intc_set_local_interrupt(0, 1U, TRUE);
+	check("offered again", TRUE, intc_take_interrupt(core, &cause));
+	check("lowest number", 1U, cause);
+	intc_set_local_interrupt(0, 1U, FALSE);
+	intc_set_local_interrupt(0, 31U, TRUE);
+	check("highest number", TRUE, intc_take_interrupt(core, &cause) && cause == 31U);
+	core->reg.csr.mstatus = 0U;
+	core->reg.privilege = RISCV_PRIV_U;
+	check("U-mode always takes it", TRUE, intc_take_interrupt(core, &cause));
 }
 
 static void check_stale_code(void)
@@ -619,6 +679,33 @@ static void check_sram_invalidation(void)
 	check("mixed range keeps second instruction", TRUE, second->valid);
 }
 
+static void check_device_write(void)
+{
+	const uint8 data[] = {0x93U, 0x02U, 0x20U, 0x00U, 0x5aU}; /* addi x5, x0, 2 */
+	uint8 *flash = mpu_address_map.dynamic_map[5].data;
+	uint8 *rom = mpu_address_map.dynamic_map[3].data;
+	RiscvDecodedInsn *insn;
+
+	cpu_reset(0);
+	insn = cache_nop(FLASH_BASE + 8U, 4U);
+	check("flash window is written", TRUE, esp32c3_device_write(FLASH_BASE + 8U, data, 5U));
+	check("flash window contents", 0, memcmp(flash + 8U, data, 5U));
+	check("flash window instruction", FALSE, insn->valid);
+	insn = cache_nop(SRAM_CODE + 4U, 4U);
+	check("SRAM 1 is written", TRUE, esp32c3_device_write(SRAM_DATA + 4U, data, 4U));
+	check("SRAM 1 instruction", FALSE, insn->valid);
+	core->reg.pc = SRAM_CODE + 4U;
+	run(1U);
+	check("new instruction runs", 2U, core->reg.x[5]);
+	rom[16] = 9U;
+	check("ROM is not written", FALSE, esp32c3_device_write(ROM_BASE + 16U, data, 1U));
+	check("ROM contents", 9U, rom[16]);
+	flash[FLASH_BLOCK_SIZE - 1U] = 9U;
+	check("past the end", FALSE, esp32c3_device_write(FLASH_BASE + FLASH_BLOCK_SIZE - 1U, data, 2U));
+	check("nothing written at the end", 9U, flash[FLASH_BLOCK_SIZE - 1U]);
+	check("no memory", FALSE, esp32c3_device_write(0x60000000U, data, 4U));
+}
+
 static void check_address_space_end(void)
 {
 	RiscvDecodedInsn *last;
@@ -707,6 +794,7 @@ int main(void)
 	cpu_init();
 	check_memory();
 	check_machine();
+	check_unlisted_csrs();
 	check_triggers();
 	check_traps();
 	check_pmp();
@@ -714,12 +802,14 @@ int main(void)
 	check_fetch_and_wfi();
 	check_misaligned(SRAM_DATA + 1U);
 	check_misaligned(SRAM_DATA + SRAM_SIZE - 1U);
+	check_interrupts();
 	check_stale_code();
 	check_decode_pages();
 	check_decode_directory();
 	check_flash_invalidation();
 	check_range_boundary();
 	check_sram_invalidation();
+	check_device_write();
 	check_address_space_end();
 	riscv_decode_cache_clear(core);
 	free(regions[1].data);

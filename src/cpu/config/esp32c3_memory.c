@@ -1,7 +1,10 @@
 #include "esp32c3_memory.h"
+#include "cpu.h"
 #include "mpu.h"
+#include "riscv_decode.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static MpuAddressRegionType *find_memory(uint32 address, uint32 size)
 {
@@ -66,11 +69,27 @@ std_bool esp32c3_share_memory(uint32 data_address, uint32 code_address, uint32 s
 	return TRUE;
 }
 
+std_bool esp32c3_device_write(uint32 address, const void *data, uint32 size)
+{
+	MpuAddressRegionType *region = find_memory(address, size);
+
+	if (region == NULL || region->data == NULL) {
+		return FALSE;
+	}
+	if (region->type == READONLY_MEMORY && address - ESP32C3_FLASH_CODE >= ESP32C3_FLASH_SIZE) {
+		return FALSE;
+	}
+	memcpy(region->data + (address - region->start), data, size);
+	riscv_code_range_changed(&virtual_cpu.cores[0].core, address, size);
+	return TRUE;
+}
+
 void esp32c3_memory_init(void)
 {
-	/* TRM 3.3.2: SRAM 1 and ROM 1 each have a data and an instruction address. */
+	/* TRM 3.3.2: SRAM 1, ROM 1 and the flash window each have a data and an instruction address. */
 	if (!esp32c3_share_memory(ESP32C3_SRAM1_DATA, ESP32C3_SRAM1_CODE, ESP32C3_SRAM1_SIZE) ||
-		!esp32c3_share_memory(0x3ff00000U, 0x40040000U, 128U * 1024U)) {
+		!esp32c3_share_memory(0x3ff00000U, 0x40040000U, 128U * 1024U) ||
+		!esp32c3_share_memory(ESP32C3_FLASH_DATA, ESP32C3_FLASH_CODE, ESP32C3_FLASH_SIZE)) {
 		exit(1);
 	}
 }

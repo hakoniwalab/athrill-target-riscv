@@ -18,8 +18,14 @@
 #include "bus.h"
 #include "concrete_executor/target/dbg_target_serial.h"
 #include "cpuemu_ops.h"
+#if CPU_CONFIG_ESP32C3
+#include "esp32c3_memory.h"
+#endif
 #include "intc.h"
 #include "mmio_register.h"
+#if CPU_CONFIG_ESP32C3
+#include "esp32c3_intc.h"
+#endif
 #include "mpu.h"
 #include "target_cpu.h"
 
@@ -197,6 +203,13 @@ sint32 riscv_host_irq_resolve(void *context, const AthrillDeviceSpecifier *spec,
 	if (spec == NULL || line == NULL || spec->cell_count == 0U || spec->provider_compatible == NULL) {
 		return -1;
 	}
+#if CPU_CONFIG_ESP32C3
+	if (strcmp(spec->provider_compatible, "espressif,esp32c3-intmtx") == 0 &&
+	    spec->cells[0] < ATHRILL_ESP32C3_INTMTX_SOURCES) {
+		line->value = spec->cells[0];
+		return 0;
+	}
+#else
 	if (strcmp(spec->provider_compatible, "sifive,plic-1.0.0") == 0) {
 		if (spec->cells[0] < INTC_PLIC_SOURCE_MIN || spec->cells[0] > INTC_PLIC_SOURCE_MAX) {
 			return -1;
@@ -211,11 +224,16 @@ sint32 riscv_host_irq_resolve(void *context, const AthrillDeviceSpecifier *spec,
 		line->value = IRQ_LOCAL | spec->cells[0];
 		return 0;
 	}
+#endif
 	return -1;
 }
 sint32 riscv_host_irq_set(void *context, AthrillDeviceIrqLine line, std_bool asserted)
 {
 	(void)context;
+#if CPU_CONFIG_ESP32C3
+	esp32c3_intc_set_source((uint32)line.value, asserted);
+	return 0;
+#else
 	if ((line.value & IRQ_LOCAL) != 0U) {
 		intc_set_local_interrupt(0U, (uint32)(line.value & 0x3fU), asserted);
 		return 0;
@@ -225,14 +243,19 @@ sint32 riscv_host_irq_set(void *context, AthrillDeviceIrqLine line, std_bool ass
 	}
 	intc_plic_set_source((uint32)line.value, asserted);
 	return 0;
+#endif
 }
 std_bool riscv_host_irq_is_active(void *context, AthrillDeviceIrqLine line)
 {
 	(void)context;
+#if CPU_CONFIG_ESP32C3
+	return esp32c3_intc_source_asserted((uint32)line.value);
+#else
 	if ((line.value & IRQ_LOCAL) != 0U) {
 		return ((virtual_cpu.cores[0].core.reg.csr.mip >> (line.value & 0x3fU)) & 1U) != 0U ? TRUE : FALSE;
 	}
 	return intc_plic_source_asserted((uint32)line.value);
+#endif
 }
 uint64 riscv_host_time_now(void *context)
 {
@@ -288,6 +311,11 @@ sint32 riscv_host_memory_write(void *context, uint64 address, const void *data, 
 {
 	uint32 i;
 	(void)context;
+#if CPU_CONFIG_ESP32C3
+	if (esp32c3_device_write((uint32)address, data, size)) {
+		return 0;
+	}
+#endif
 	if (size == 2U) {
 		uint16 v16;
 		memcpy(&v16, data, 2U);

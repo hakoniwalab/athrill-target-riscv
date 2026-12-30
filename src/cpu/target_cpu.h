@@ -61,6 +61,7 @@ typedef struct {
 #if CPU_CONFIG_ESP32C3
 	RiscvReg tselect, tdata1[8], tdata2[8], tcontrol;
 	RiscvReg mpcer, mpcmr, mpccr;
+	RiscvReg utvec, uepc, ucause;
 	RiscvReg cpu_gpio_oen, cpu_gpio_out;
 #endif
 } RiscvCsrType;

@@ -153,8 +153,11 @@ add_library(athrill_riscv_cpu STATIC
   "${ATHRILL_SRC_DIR}/lib/dbg_log.c")
 riscv_target(athrill_riscv_cpu)
 
+if(RISCV_ESP32C3)
+  set(RISCV_ESP32C3_INTC src/device/intc/esp32c3_intc.c)
+endif()
 set(DEVICE_SOURCES ${ATHRILL_DEVICE_COMMON_SOURCES} ${ATHRILL_DEVICE_THREAD_SOURCES}
-  ${RISCV_ESP32C3_MEMORY}
+  ${RISCV_ESP32C3_MEMORY} ${RISCV_ESP32C3_INTC}
   src/device/device.c
   src/device/intc/intc.c src/device/target_host.c src/device/device_tree.c
   src/debugger/executor/concrete_executor/dbg_target_cpu.c
@@ -335,15 +338,31 @@ if(BUILD_TESTING)
   set(_erbium_config "${CMAKE_BINARY_DIR}/erbium-device-config.txt")
   file(WRITE "${_erbium_config}"
     "${_erbium_base_config}DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/erbium/erbium.dtb\n")
-  # Text on the UART of an ESP32-C3, when test/esp32c3/build.sh has made the program.
-  if(RISCV_ESP32C3 AND Python3_FOUND AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-uart-test.elf")
+  # Text on the UART and interrupts of an ESP32-C3, when test/esp32c3/build.sh has made the programs.
+  if(RISCV_ESP32C3 AND Python3_FOUND)
     file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
       "DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb\nDEVICE_CPU_FREQ 160\n")
-    add_test(NAME firmware-esp32c3-uart COMMAND Python3::Interpreter "${_runner}"
-      --athrill $<TARGET_FILE:athrill3>
-      --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
-      --device-config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
-      --elf "${RISCV_FIRMWARE_DIR}/esp32c3-uart-test.elf" --clocks 3000000)
+    foreach(_program uart interrupt)
+      if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-${_program}-test.elf")
+        add_test(NAME firmware-esp32c3-${_program} COMMAND Python3::Interpreter "${_runner}"
+          --athrill $<TARGET_FILE:athrill3>
+          --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+          --device-config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
+          --elf "${RISCV_FIRMWARE_DIR}/esp32c3-${_program}-test.elf" --clocks 6000000)
+      endif()
+    endforeach()
+    # The chip's own ROM and an official image of AtomVM, which the user gets: README.md.
+    if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin")
+      file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-atomvm-config.txt"
+        "DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb\nDEVICE_CPU_FREQ 160\n"
+        "DEBUG_FUNC_ENABLE_SKIP_CLOCK 1\nDEVICE_CONFIG_FLASH_main ${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin\n")
+      add_test(NAME firmware-esp32c3-atomvm COMMAND Python3::Interpreter "${_runner}"
+        --athrill $<TARGET_FILE:athrill3>
+        --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+        --device-config "${CMAKE_BINARY_DIR}/esp32c3-atomvm-config.txt"
+        --elf "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" --clocks 200000000
+        --expect "AtomVM finished with return value: ok")
+    endif()
   endif()
   if(RISCV_XLEN STREQUAL "64" AND Python3_FOUND AND (RISCV_FIRMWARE_TESTS OR EXISTS "${RISCV_FIRMWARE_DIR}/rv64i-selftest.elf"))
     add_test(NAME athrill-malformed-elf COMMAND Python3::Interpreter

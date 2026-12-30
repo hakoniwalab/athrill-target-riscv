@@ -2,6 +2,7 @@
 #include <stdio.h>
 
 #define TDATA1_FIXED 0x23e00000U
+#define USTATUS 0x11U	/* UIE and UPIE */
 #define COUNT_CYCLE 1U
 #define COUNT_INST 2U
 #define COUNT_ENABLE 1U
@@ -14,6 +15,9 @@ void riscv_esp32c3_reset(TargetCoreType *core)
 
 	/* TRM 1.4.2 and 1.7.5: the other fields start at zero. */
 	csr->mtvec = 1U;
+	csr->utvec = 1U;
+	/* TRM 1.5.2: there is no mie. The interrupt controller masks; mip is what it offers. */
+	csr->mie = 0xffffffffU;
 	csr->mpcmr = COUNT_ENABLE | COUNT_SATURATE;
 	for (i = 0U; i < 8U; i++) {
 		csr->tdata1[i] = TDATA1_FIXED;
@@ -37,7 +41,12 @@ static uint32 trigger_control(uint32 value)
 	return TDATA1_FIXED | value;
 }
 
-/* TRM 1.4.1, 1.4.2 and 1.7.5. PMP and privilege checks are shared with RV32. */
+/*
+ * TRM 1.4.1, 1.4.2 and 1.7.5. PMP and privilege checks are shared with RV32.
+ * The mask ROM also uses registers that the TRM does not list: the user trap
+ * registers of the withdrawn N extension, kept here without user traps, and
+ * the performance counters at user addresses.
+ */
 std_bool riscv_esp32c3_csr_access(TargetCoreType *core, uint32 number, RiscvReg *value, std_bool write)
 {
 	RiscvCsrType *csr = &core->reg.csr;
@@ -60,7 +69,7 @@ std_bool riscv_esp32c3_csr_access(TargetCoreType *core, uint32 number, RiscvReg 
 		return !write;
 	case 0x300U:
 		reg = &csr->mstatus;
-		mask = RISCV_MSTATUS_TW | 0x1888U;
+		mask = RISCV_MSTATUS_TW | 0x1888U | USTATUS;
 		if (write) {
 			/* MPP follows bit 11 alone. */
 			*value = (*value & ~0x1000U) | ((*value & 0x800U) << 1U);
@@ -69,8 +78,17 @@ std_bool riscv_esp32c3_csr_access(TargetCoreType *core, uint32 number, RiscvReg 
 	case 0x301U:
 		*value = RISCV_MISA32;
 		return TRUE;
+	case 0x000U:
+		if (write) {
+			csr->mstatus = (csr->mstatus & ~USTATUS) | (*value & USTATUS);
+		}
+		else {
+			*value = csr->mstatus & USTATUS;
+		}
+		return TRUE;
+	case 0x005U:
 	case 0x305U:
-		reg = &csr->mtvec;
+		reg = number == 0x005U ? &csr->utvec : &csr->mtvec;
 		if (write) {
 			*value = (*value & ~0xffU) | 1U;
 		}
@@ -78,12 +96,14 @@ std_bool riscv_esp32c3_csr_access(TargetCoreType *core, uint32 number, RiscvReg 
 	case 0x340U:
 		reg = &csr->mscratch;
 		break;
+	case 0x041U:
 	case 0x341U:
-		reg = &csr->mepc;
+		reg = number == 0x041U ? &csr->uepc : &csr->mepc;
 		mask = ~1U;
 		break;
+	case 0x042U:
 	case 0x342U:
-		reg = &csr->mcause;
+		reg = number == 0x042U ? &csr->ucause : &csr->mcause;
 		mask = 0x8000001fU;
 		break;
 	case 0x343U:
@@ -109,14 +129,17 @@ std_bool riscv_esp32c3_csr_access(TargetCoreType *core, uint32 number, RiscvReg 
 		mask = 0x88U;
 		break;
 	case 0x7e0U:
+	case 0x800U:
 		reg = &csr->mpcer;
 		mask = 0x7ffU;
 		break;
 	case 0x7e1U:
+	case 0x801U:
 		reg = &csr->mpcmr;
 		mask = 3U;
 		break;
 	case 0x7e2U:
+	case 0x802U:
 		reg = &csr->mpccr;
 		if (write) {
 			core->counter_events = 0U;

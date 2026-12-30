@@ -111,9 +111,14 @@ static int collect_plugins(AthrillDevicePluginPath plugins[MAX_PLUGINS])
 
 std_bool riscv_device_tree_build(void)
 {
-	/* The hart, its local interrupt controller and the PLIC are the target's. */
+	/* The hart and its interrupt controllers are the target's. */
 	static const char *const target_compatibles[] = {
-		"riscv", "riscv,cpu-intc", "sifive,plic-1.0.0"
+		"riscv", "riscv,cpu-intc",
+#if CPU_CONFIG_ESP32C3
+		"espressif,esp32c3-intmtx"
+#else
+		"sifive,plic-1.0.0"
+#endif
 	};
 	AthrillDeviceBuildOptions options;
 	AthrillDevicePluginPath plugins[MAX_PLUGINS];

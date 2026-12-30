@@ -1,6 +1,6 @@
 /*
- * The RISC-V target's devices: the PLIC and the hart's local interrupts are
- * the target's (intc); the board's devices come only from the Devicetree
+ * The RISC-V target's devices: the PLIC (the ESP32-C3's interrupt controller)
+ * and the hart's local interrupts are the target's (intc); the board's devices come only from the Devicetree
  * (DEVICE_CONFIG_DEVICE_TREE, athrill-device boards/erbium/erbium.dtb):
  * Erbium's UART, machine timer and register blocks are athrill-device
  * models. Without a Devicetree Athrill runs the hart with no board (the
@@ -12,7 +12,11 @@
 #include "device_access.h"
 #include "std_device_ops.h"
 #include "device_tree.h"
+
+#include <stdio.h>
+#include <stdlib.h>
 #if CPU_CONFIG_ESP32C3
+#include "esp32c3_intc.h"
 #include "esp32c3_memory.h"
 #endif
 #ifdef EXDEV_ENABLE
@@ -42,7 +46,16 @@ void device_init(CpuType *cpu, DeviceClockType *clock)
 	clock->can_skip_clock = TRUE;
 	clock->is_halt = FALSE;
 	intc_reset();
+#if CPU_CONFIG_ESP32C3
+	esp32c3_intc_reset();
+#endif
 	(void)riscv_device_tree_build();
+#if CPU_CONFIG_ESP32C3
+	if (!esp32c3_intc_init()) {
+		printf("ERROR: no room for the registers of the interrupt controller\n");
+		exit(1);
+	}
+#endif
 	/* The UART model reads its input file as a host value (without an
 	 * echo); this lookup keeps the one echo line the console always had. */
 	(void)cpuemu_get_devcfg_string("DEVICE_CONFIG_ERBIUM_UART_RX_FILE", &rx_file);

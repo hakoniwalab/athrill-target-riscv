@@ -69,18 +69,76 @@ The option defaults to off. In `memory.txt`, map both addresses of each
 internal memory you use. SRAM 1 (384 KiB) starts at `0x3fc80000` and
 `0x40380000`. ROM 1 (128 KiB) starts at `0x3ff00000` and `0x40040000`.
 Each data-bus range needs its own region. The instruction-bus region can
-include ROM 0. The two addresses share the loaded bytes.
+include ROM 0. The two addresses share the loaded bytes. The flash window
+(8 MiB at `0x3c000000` and `0x42000000`) works the same way: map it as ROM.
+Only device models write it.
+
+The mask ROM uses CSRs that the Technical Reference Manual does not list:
+`ustatus`, `utvec`, `uepc` and `ucause`, which are only kept, and the
+performance counter registers at `0x800` to `0x802` too.
 
 Triggers never fire. The performance counter counts only CYCLE and INST.
-Interrupts are absent, so `wfi` waits indefinitely. The CPU GPIO CSRs have
+The interrupt controller
+is a model of athrill-device; `src/device/intc/esp32c3_intc.c` connects it, and
+`mip` holds the one interrupt that it offers. The CPU GPIO CSRs have
 no pin connections and input reads zero. The emulator accepts accesses
 through the instruction bus that are narrower than a word or lack word
 alignment. The chip requires aligned word accesses there.
 
-The board is `boards/esp32c3` of athrill-device: so far only the UARTs, so
-ESP-IDF programs do not start yet. `test/esp32c3/build.sh
-<build>/firmware/esp32c3-uart-test.elf` builds a small program without the
-ROM and ESP-IDF. After it CMake registers the test `firmware-esp32c3-uart`.
+The board is `boards/esp32c3` of athrill-device. Its README says what is modelled
+and what only keeps its registers.
+
+### Running an ESP-IDF or AtomVM image
+
+The start is that of the chip: the mask ROM loads the bootloader from the flash,
+and the bootloader the application. Nothing in the image is changed. You need:
+
+- **The mask ROM.** Get `esp32c3_rev3_rom.elf` from Espressif's
+  [esp-rom-elfs](https://github.com/espressif/esp-rom-elfs/releases) and make a
+  program of it. It is not part of Athrill.
+- **The image of the flash**, up to 4 MB, from address 0. For AtomVM that is the image
+  of a [release](https://github.com/atomvm/AtomVM/releases) with a program at
+  `0x210000` (33 blocks of 64 KiB). For ESP-IDF, `esptool.py merge_bin` makes one.
+
+```sh
+tools/esp32c3_rom.py esp32c3_rev3_rom.elf esp32c3-rom.elf
+
+cp AtomVM-esp32c3-v0.6.6.img flash.bin
+dd if=hello_world-v0.6.6.avm of=flash.bin bs=65536 seek=33 conv=notrunc
+
+cat > device_config.txt <<EOF
+DEVICE_CONFIG_DEVICE_TREE <athrill-device>/boards/esp32c3/esp32c3.dtb
+DEVICE_CONFIG_FLASH_main flash.bin
+DEVICE_CPU_FREQ 160
+DEBUG_FUNC_ENABLE_SKIP_CLOCK 1
+EOF
+
+athrill3 -c1 -m test/esp32c3/memory.txt -d device_config.txt -t200000000 esp32c3-rom.elf
+```
+
+```text
+AtomVM init.
+Starting application...
+hello_world
+AtomVM finished with return value: ok
+```
+
+`-t` counts clocks of 160 MHz. AtomVM needs about 64 million instructions up to here.
+The flash image is only read: what a program writes is gone at the end.
+
+CMake registers the test `firmware-esp32c3-atomvm` when `<build>/firmware` has
+`esp32c3-rom.elf` and `esp32c3-atomvm-flash.bin`, made as above.
+
+### Test programs
+
+`test/esp32c3/build.sh` builds small programs without the ROM and ESP-IDF:
+
+```sh
+test/esp32c3/build.sh <build>/firmware/esp32c3-uart-test.elf uart_test.c
+test/esp32c3/build.sh <build>/firmware/esp32c3-interrupt-test.elf interrupt_test.c
+```
+
+After that CMake registers the tests `firmware-esp32c3-uart` and `firmware-esp32c3-interrupt`.
 
 ## Faster: a block JIT
 
