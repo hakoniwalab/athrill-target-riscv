@@ -11,6 +11,9 @@
 #include "intc.h"
 #include "std_errno.h"
 #include "mmio_register.h"
+#if CPU_CONFIG_ESP32C3
+#include "esp32c3_intc.h"
+#endif
 
 #include <string.h>
 
@@ -73,12 +76,21 @@ std_bool intc_plic_source_asserted(uint32 source)
 
 int intc_raise_intr(uint32 intno)
 {
+#if CPU_CONFIG_ESP32C3
+	/* External interrupt numbers are the sources of the interrupt matrix. */
+	if (intno >= ATHRILL_ESP32C3_INTMTX_SOURCES) {
+		return -1;
+	}
+	esp32c3_intc_set_source(intno, TRUE);
+	esp32c3_intc_set_source(intno, FALSE);
+#else
 	/* External interrupt numbers are the PLIC source IDs 1 through 6. */
 	if ((intno < INTC_PLIC_SOURCE_MIN) || (intno > INTC_PLIC_SOURCE_MAX)) {
 		return -1;
 	}
 	intc_plic_set_source(intno, TRUE);
 	intc_plic_set_source(intno, FALSE);
+#endif
 	return 0;
 }
 

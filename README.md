@@ -78,15 +78,23 @@ The mask ROM uses CSRs that the Technical Reference Manual does not list:
 performance counter registers at `0x800` to `0x802` too.
 
 Triggers never fire. The performance counter counts only CYCLE and INST.
-Interrupts are absent, so `wfi` waits indefinitely. The CPU GPIO CSRs have
+The interrupt controller
+is a model of athrill-device; `src/device/intc/esp32c3_intc.c` connects it, and
+`mip` holds the one interrupt that it offers. The CPU GPIO CSRs have
 no pin connections and input reads zero. The emulator accepts accesses
 through the instruction bus that are narrower than a word or lack word
 alignment. The chip requires aligned word accesses there.
 
-The board is `boards/esp32c3` of athrill-device: so far only the UARTs, so
-ESP-IDF programs do not start yet. `test/esp32c3/build.sh
-<build>/firmware/esp32c3-uart-test.elf` builds a small program without the
-ROM and ESP-IDF. After it CMake registers the test `firmware-esp32c3-uart`.
+The board is `boards/esp32c3` of athrill-device: so far the UARTs, the flash, SHA
+and the interrupt controller, so ESP-IDF programs do not start yet.
+`test/esp32c3/build.sh` builds small programs without the ROM and ESP-IDF:
+
+```sh
+test/esp32c3/build.sh <build>/firmware/esp32c3-uart-test.elf uart_test.c
+test/esp32c3/build.sh <build>/firmware/esp32c3-interrupt-test.elf interrupt_test.c
+```
+
+After that CMake registers the tests `firmware-esp32c3-uart` and `firmware-esp32c3-interrupt`.
 
 ## Faster: a block JIT
 
