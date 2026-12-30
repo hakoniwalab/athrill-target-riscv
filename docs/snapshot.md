@@ -22,32 +22,27 @@ CTest `snapshot-esp32c3-atomvm-skip-0` and `-1` restore at ten moments, from the
 
 ## Try the SRAM guest
 
-From the target checkout, set `build` to the configured C3 build directory.
-Use the firmware directory from its CMake cache. The guest uses the same
-startup and linker script as the UART test. Its board has UART0 and SYSTIMER.
+The guest and its board are in `test/prebuilt`. The guest uses the same startup and
+linker script as the UART test; its board has UART0 and SYSTIMER. From the
+target checkout, set `build` to the configured C3 build directory.
 
 ```sh
 build=../out/c15-c3
-firmware=$(sed -n 's/^RISCV_FIRMWARE_DIR:PATH=//p' "$build/CMakeCache.txt")
-mkdir -p "$firmware"
-test/esp32c3/build.sh "$firmware/esp32c3-snapshot.elf" ../snapshot/guest.S
-dtc -I dts -O dtb -o "$firmware/esp32c3-snapshot.dtb" test/snapshot/board.dts
 cmake --build "$build" -j1
 ctest --test-dir "$build" -R 'state-fields|snapshot-esp32c3' --output-on-failure
 ```
 
-For Clang and LLD, set `CC="clang --target=riscv32-unknown-elf"` and
-`LD=ld.lld` for the guest build. The tests compare every file after each restore.
+`test/prebuilt/build.sh` builds the guest and the board again. The tests compare every file after each restore.
 
 To try one pair of saves, use fresh directory names.
 
 ```sh
 printf 'DEVICE_CPU_FREQ 160\nDEVICE_CONFIG_CONSOLE_STDIN 0\nDEVICE_CONFIG_DEVICE_TREE %s\n' \
-  "$firmware/esp32c3-snapshot.dtb" > "$build/snapshot-device.txt"
+  "$PWD/test/prebuilt/esp32c3-snapshot.dtb" > "$build/snapshot-device.txt"
 run() {
   "$build/athrill3" --max-delay-usec 1 "$@" --machine -c1 \
     -m test/snapshot/memory.txt -d "$build/snapshot-device.txt" -t 80500 \
-    "$firmware/esp32c3-snapshot.elf"
+    test/prebuilt/esp32c3-snapshot.elf
 }
 run --save 500us:ready --save 501us:first
 run --restore ready --save 501us:second

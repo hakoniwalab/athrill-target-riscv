@@ -352,6 +352,14 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/test/crosscheck_decoder.py"
       --dump $<TARGET_FILE:athrill-decoder-dump>)
   endif()
+  # The program NAME: the one built here, else the one that comes with the sources.
+  function(riscv_test_program variable name)
+    set(file "${RISCV_FIRMWARE_DIR}/${name}")
+    if(NOT RISCV_FIRMWARE_TESTS AND NOT EXISTS "${file}")
+      set(file "${CMAKE_CURRENT_SOURCE_DIR}/test/prebuilt/${name}")
+    endif()
+    set(${variable} "${file}" PARENT_SCOPE)
+  endfunction()
   set(_runner "${CMAKE_CURRENT_SOURCE_DIR}/test/run_firmware_test.py")
   set(_erbium "${CMAKE_CURRENT_SOURCE_DIR}/test/erbium")
   # The board from athrill-device's Erbium Devicetree (absolute path for CTest).
@@ -359,43 +367,41 @@ if(BUILD_TESTING)
   set(_erbium_config "${CMAKE_BINARY_DIR}/erbium-device-config.txt")
   file(WRITE "${_erbium_config}"
     "${_erbium_base_config}DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/erbium/erbium.dtb\n")
-  # Text on the UART and interrupts of an ESP32-C3, when test/esp32c3/build.sh has made the programs.
+  # Text on the UART and interrupts of an ESP32-C3.
   if(RISCV_ESP32C3 AND Python3_FOUND)
     file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
       "DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb\nDEVICE_CPU_FREQ 160\n")
     foreach(_program uart interrupt)
-      if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-${_program}-test.elf")
-        add_test(NAME firmware-esp32c3-${_program} COMMAND Python3::Interpreter "${_runner}"
-          --athrill $<TARGET_FILE:athrill3>
-          --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
-          --device-config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
-          --elf "${RISCV_FIRMWARE_DIR}/esp32c3-${_program}-test.elf" --clocks 6000000)
-      endif()
+      riscv_test_program(_program_elf esp32c3-${_program}-test.elf)
+      add_test(NAME firmware-esp32c3-${_program} COMMAND Python3::Interpreter "${_runner}"
+        --athrill $<TARGET_FILE:athrill3>
+        --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+        --device-config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
+        --elf "${_program_elf}" --clocks 6000000)
     endforeach()
-    if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-batch-test.elf")
-      # Count ticks and supply console input only in the test executable.
-      add_executable(athrill-esp32c3-batch-test "${ATHRILL_MAIN_ENTRY_SOURCE}"
-        src/device/device_tree.c test/esp32c3/batch_host.c)
-      riscv_target(athrill-esp32c3-batch-test)
-      target_compile_definitions(athrill-esp32c3-batch-test PRIVATE athrill_device_tick=batch_tick)
-      target_link_libraries(athrill-esp32c3-batch-test PRIVATE ${RISCV_EXECUTABLE_LIBRARIES})
-      set(batch_plugin)
-      if(EXISTS "${ATHRILL_DEVICE_DIR}/tests/test_plugin.c")
-        if(NOT TARGET test_plugin_good)
-          add_library(test_plugin_good MODULE "${ATHRILL_DEVICE_DIR}/tests/test_plugin.c")
-          target_compile_definitions(test_plugin_good PRIVATE ATHRILL_DEVICE_STANDALONE_TYPES)
-          target_include_directories(test_plugin_good PRIVATE "${ATHRILL_DEVICE_DIR}/include")
-        endif()
-        add_dependencies(athrill-esp32c3-batch-test test_plugin_good)
-        set(batch_plugin $<TARGET_FILE:test_plugin_good>)
+    riscv_test_program(_batch_elf esp32c3-batch-test.elf)
+    # Count ticks and supply console input only in the test executable.
+    add_executable(athrill-esp32c3-batch-test "${ATHRILL_MAIN_ENTRY_SOURCE}"
+      src/device/device_tree.c test/esp32c3/batch_host.c)
+    riscv_target(athrill-esp32c3-batch-test)
+    target_compile_definitions(athrill-esp32c3-batch-test PRIVATE athrill_device_tick=batch_tick)
+    target_link_libraries(athrill-esp32c3-batch-test PRIVATE ${RISCV_EXECUTABLE_LIBRARIES})
+    set(batch_plugin)
+    if(EXISTS "${ATHRILL_DEVICE_DIR}/tests/test_plugin.c")
+      if(NOT TARGET test_plugin_good)
+        add_library(test_plugin_good MODULE "${ATHRILL_DEVICE_DIR}/tests/test_plugin.c")
+        target_compile_definitions(test_plugin_good PRIVATE ATHRILL_DEVICE_STANDALONE_TYPES)
+        target_include_directories(test_plugin_good PRIVATE "${ATHRILL_DEVICE_DIR}/include")
       endif()
-      add_test(NAME esp32c3-batch COMMAND Python3::Interpreter
-        "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/batch.py"
-        $<TARGET_FILE:athrill-esp32c3-batch-test>
-        "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
-        "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
-        "${RISCV_FIRMWARE_DIR}/esp32c3-batch-test.elf" ${batch_plugin})
+      add_dependencies(athrill-esp32c3-batch-test test_plugin_good)
+      set(batch_plugin $<TARGET_FILE:test_plugin_good>)
     endif()
+    add_test(NAME esp32c3-batch COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/batch.py"
+      $<TARGET_FILE:athrill-esp32c3-batch-test>
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+      "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
+      "${_batch_elf}" ${batch_plugin})
     # The chip's own ROM and an official image of AtomVM, which the user gets: README.md.
     if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin")
       file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-atomvm-config.txt"
@@ -452,11 +458,13 @@ if(BUILD_TESTING)
     add_test(NAME state-fields-mutations COMMAND Python3::Interpreter -B
       "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/test_state_fields.py" "${state_tool}" ${state_args})
     set_tests_properties(state-fields state-fields-mutations PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
-    if(RISCV_ESP32C3 AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-snapshot.elf")
+    if(RISCV_ESP32C3)
+      riscv_test_program(_snapshot_elf esp32c3-snapshot.elf)
+      riscv_test_program(_snapshot_dtb esp32c3-snapshot.dtb)
       foreach(skip 0 1)
         add_test(NAME snapshot-esp32c3-skip-${skip} COMMAND Python3::Interpreter -B
           "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/run.py" $<TARGET_FILE:athrill3>
-          "${RISCV_FIRMWARE_DIR}/esp32c3-snapshot.elf" "${RISCV_FIRMWARE_DIR}/esp32c3-snapshot.dtb" ${skip})
+          "${_snapshot_elf}" "${_snapshot_dtb}" ${skip})
         set_tests_properties(snapshot-esp32c3-skip-${skip} PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
       endforeach()
     endif()
@@ -474,21 +482,17 @@ if(BUILD_TESTING)
       set(_machine_config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt")
       set(_machine_memory_a "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt")
       set(_machine_memory_b "${_machine_memory_a}")
-      set(_machine_elf_a "${RISCV_FIRMWARE_DIR}/esp32c3-uart-test.elf")
-      set(_machine_elf_b "${RISCV_FIRMWARE_DIR}/esp32c3-interrupt-test.elf")
-    elseif(RISCV_XLEN STREQUAL "64")
+      riscv_test_program(_machine_elf_a esp32c3-uart-test.elf)
+      riscv_test_program(_machine_elf_b esp32c3-interrupt-test.elf)
+    elseif(RISCV_ERBIUM_COMPAT)	# both programs check Erbium's behaviour
       set(_machine_config "${CMAKE_BINARY_DIR}/rv64-machine-config.txt")
       file(WRITE "${_machine_config}" "DEBUG_FUNC_ENABLE_SKIP_CLOCK 1\n")
       set(_machine_memory_a "${CMAKE_CURRENT_SOURCE_DIR}/test/rv64i/memory.txt")
       set(_machine_memory_b "${CMAKE_CURRENT_SOURCE_DIR}/test/rv64f/memory.txt")
-      set(_machine_elf_a "${RISCV_FIRMWARE_DIR}/rv64i-selftest.elf")
-      if(RISCV_ERBIUM_COMPAT)
-        set(_machine_elf_b "${RISCV_FIRMWARE_DIR}/rv64f-selftest-erbium.elf")
-      else()
-        set(_machine_elf_b "${RISCV_FIRMWARE_DIR}/rv64f-selftest-standard.elf")
-      endif()
+      riscv_test_program(_machine_elf_a rv64i-selftest.elf)
+      riscv_test_program(_machine_elf_b rv64f-selftest-erbium.elf)
     endif()
-    if(RISCV_FIRMWARE_TESTS OR (EXISTS "${_machine_elf_a}" AND EXISTS "${_machine_elf_b}"))
+    if(_machine_elf_a)
       add_executable(athrill-machine-test test/machine/run.cpp)
       riscv_target(athrill-machine-test)
       if(APPLE OR MSVC)
