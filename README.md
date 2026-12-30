@@ -140,7 +140,7 @@ test/esp32c3/build.sh <build>/firmware/esp32c3-uart-test.elf uart_test.c
 test/esp32c3/build.sh <build>/firmware/esp32c3-interrupt-test.elf interrupt_test.c
 ```
 
-After that CMake registers the tests `firmware-esp32c3-uart` and `firmware-esp32c3-interrupt`.
+The tests `firmware-esp32c3-uart` and `firmware-esp32c3-interrupt` take them from there, else from `test/prebuilt`.
 
 ## Faster: a block JIT
 
@@ -236,6 +236,11 @@ is then built as part of the build and rebuilt when its sources change, the
 objdump decoder cross-check becomes a CTest, and configuration fails if Docker
 or Python is missing. Without it, a configure that finds no firmware warns
 that the firmware tests are not registered.
+
+`test/prebuilt` has the programs of the tests with several machines and of the
+snapshots, so that these need no RISC-V compiler. They contain only sources of
+this repository; `test/prebuilt/build.sh` builds them again (last with clang
+22.1.8 and LLD 20.1.5). Programs in `<build>/firmware` come first.
 
 Each self-test prints `PASS <check>` / `FAIL <check>` lines and ends with
 `SELFTEST PASS` or `SELFTEST FAIL <count>`; `test/run_firmware_test.py`
