@@ -171,7 +171,16 @@ A run can be saved and gone on from later: [docs/snapshot.md](docs/snapshot.md).
 
 ### Wi-Fi
 
-With `boards/esp32c3/esp32c3-wifi.dtb` instead of `esp32c3.dtb` the chip has Wi-Fi, and an access point `myssid` without a password is near.
+**This Wi-Fi has no password, by design. Give your program an empty one**, and it joins:
+
+```erlang
+network:start([{sta, [{ssid, <<"myssid">>}, {psk, <<>>}]}])
+```
+
+Keep the empty `psk`: AtomVM v0.6.6 crashes at the start of Wi-Fi if it is missing. If a program still has a password, it does not join, and
+the simulator says so.
+
+With `boards/esp32c3/esp32c3-wifi.dtb` instead of `esp32c3.dtb` the chip has Wi-Fi, and an access point `myssid` is near.
 A small computer behind it gives an address and returns what it gets on port 7 of UDP and TCP. All of that is in the simulation, and each run
 is the same.
 
@@ -180,7 +189,6 @@ is the same.
 password, which the program must not get in with. `test/prebuilt` has the program packed.
 
 To reach the host and the Internet instead: [the board's README](https://github.com/hakoniwalab/athrill-device/blob/main/boards/esp32c3/README.md#wi-fi).
-There is no encryption yet. Use an empty password.
 
 ### GPIO, PWM, I2C, ADC and SPI from AtomVM
 
