@@ -146,12 +146,10 @@ static RiscvReg *csr_pointer(TargetCoreType *core, uint32 number)
 	}
 }
 
-static void normalize_mstatus(TargetCoreType *core)
+RiscvReg riscv_normalize_mstatus(RiscvReg status)
 {
-	RiscvReg status = core->reg.csr.mstatus;
-
 	if (!CPU_CONFIG_ERBIUM_COMPAT) {
-		return;
+		return status;
 	}
 	/* Erbium implements only Off and Dirty for FS.  RV64 UXL/SXL are fixed. */
 	if ((status & (3ULL << 13U)) != 0U) {
@@ -165,7 +163,7 @@ static void normalize_mstatus(TargetCoreType *core)
 	else {
 		status &= ~(1ULL << 63U);
 	}
-	core->reg.csr.mstatus = status;
+	return status;
 }
 
 static std_bool fp_csr_access(
@@ -182,7 +180,7 @@ static std_bool fp_csr_access(
 	if (((core->reg.csr.mstatus >> 13U) & 3U) == 0U) {
 		return FALSE;
 	}
-	mask = (number == 1U) ? 0x8000001fU : ((number == 2U) ? 7U : 0x800000ffU);
+	mask = (number == 1U) ? 0x8000001fU : ((number == 2U) ? 7U : RISCV_FCSR_MASK);
 	if (write) {
 		if (number == 1U) {
 			core->reg.fcsr = (core->reg.fcsr & ~mask) | ((uint32)*value & mask);
@@ -312,7 +310,7 @@ static int execute_csr(
 				*pointer = old & ~source;
 			}
 			if (number == 0x300U) {
-				normalize_mstatus(core);
+				*pointer = riscv_normalize_mstatus(*pointer);
 			}
 			if ((number == 0x3a0U) || (number == 0x3a2U) ||
 				((number >= 0x3b0U) && (number <= 0x3bfU))) {

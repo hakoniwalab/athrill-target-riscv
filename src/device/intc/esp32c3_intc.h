@@ -13,6 +13,7 @@
 /* Maps the registers, once. FALSE when the address map has no room. */
 std_bool esp32c3_intc_init(void);
 void esp32c3_intc_reset(void);
+uint32 esp32c3_intc_pending(const AthrillEsp32c3Intmtx *controller);
 /* The level of an interrupt source, 0 to 61. */
 void esp32c3_intc_set_source(uint32 source, std_bool level);
 std_bool esp32c3_intc_source_asserted(uint32 source);

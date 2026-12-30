@@ -6,6 +6,9 @@
 #define RISCV_EXEC_TRAP 0
 #define RISCV_EXEC_RETIRED 1
 
+#define RISCV_FCSR_MASK 0x800000ffU
+RiscvReg riscv_normalize_mstatus(RiscvReg status);
+
 #define OP_EXEC(name) \
 	int op_exec_##name(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 

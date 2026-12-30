@@ -7,13 +7,19 @@
 #include "cpu.h"
 #include "target_host.h"
 
+uint32 esp32c3_intc_pending(const AthrillEsp32c3Intmtx *controller)
+{
+	uint32 chosen = athrill_esp32c3_intmtx_chosen(controller);
+
+	return (chosen != 0U) ? 1U << chosen : 0U;
+}
+
 static void offer(AthrillEsp32c3Intmtx *controller)
 {
 	TargetCoreType *core = &virtual_cpu.cores[0].core;
-	uint32 chosen = athrill_esp32c3_intmtx_chosen(controller);
 
-	core->reg.csr.mip = (chosen != 0U) ? 1U << chosen : 0U;
-	if (chosen != 0U) {
+	core->reg.csr.mip = esp32c3_intc_pending(controller);
+	if (core->reg.csr.mip != 0U) {
 		core->is_halt = FALSE;
 	}
 }

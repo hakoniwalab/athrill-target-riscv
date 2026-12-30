@@ -60,6 +60,8 @@ set(ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE ON)
 set(ATHRILL_TARGET_HAS_INITIAL_MPU_MAP ON)
 if(ATHRILL_ENABLE_MULTI_INSTANCE)
   set(ATHRILL_TARGET_HAS_CONSOLE_INPUT ON)
+  set(ATHRILL_TARGET_HAS_STATE ON)
+  add_compile_definitions(ATHRILL_TARGET_HAS_STATE)
 endif()
 include("${ATHRILL_SOURCE_DIR}/cmake/AthrillCore.cmake")
 set(ATHRILL_TARGET_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -137,6 +139,7 @@ else()
 endif()
 
 set(RISCV_CPU_SOURCES
+  src/cpu/riscv_state.c
   src/cpu/config/cpu_config.c
   src/cpu/idle_spin_halt_riscv.c
   src/device/intc/intc_cpu.c
@@ -382,6 +385,66 @@ if(BUILD_TESTING)
     endif()
   endif()
   if(ATHRILL_ENABLE_MULTI_INSTANCE AND Python3_FOUND)
+    set(state_variant rv${RISCV_XLEN})
+    if(RISCV_ESP32C3)
+      set(state_variant esp32c3)
+    endif()
+    set(state_spec "${CMAKE_CURRENT_BINARY_DIR}/state-spec")
+    file(MAKE_DIRECTORY "${state_spec}")
+    foreach(spec state-not-saved.txt state-versions.txt)
+      set(source "${CMAKE_CURRENT_SOURCE_DIR}/docs/${spec}")
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+      file(STRINGS "${source}" lines)
+      file(WRITE "${state_spec}/${spec}" "")
+      foreach(line IN LISTS lines)
+        if(NOT line MATCHES "# only " OR line MATCHES "# only (.* )?${state_variant}( |$)")
+          file(APPEND "${state_spec}/${spec}" "${line}\n")
+        endif()
+      endforeach()
+    endforeach()
+    get_target_property(state_includes athrill_riscv_device INCLUDE_DIRECTORIES)
+    get_target_property(state_defines athrill_riscv_config INTERFACE_COMPILE_DEFINITIONS)
+    list(APPEND state_defines ATHRILL_TARGET_HAS_STATE ATHRILL_ENABLE_MULTI_INSTANCE
+      ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE ATHRILL_ADDRESS_WIDTH=${RISCV_XLEN}
+      CPU_CONFIG_XLEN=${RISCV_XLEN} CPU_CONFIG_ESP32C3=${RISCV_ESP32C3}
+      CPU_CONFIG_ERBIUM_COMPAT=${RISCV_ERBIUM_COMPAT})
+    list(TRANSFORM state_defines REPLACE "=ON$" "=1")
+    list(TRANSFORM state_defines REPLACE "=OFF$" "=0")
+    list(TRANSFORM state_includes PREPEND "-I")
+    list(TRANSFORM state_defines PREPEND "-D")
+    set(state_tool "${ATHRILL_DEVICE_DIR}/tools/state_fields.py")
+    set(state_args --spec "${state_spec}" ${state_includes} ${state_defines}
+      --root riscv_state.c riscv_core_state TargetCoreType,CpuRegisterType,RiscvCsrType
+      --root device.c target_cpu_state TargetCpuStateType,RiscvDeviceState)
+    if(RISCV_ESP32C3)
+      list(APPEND state_args --root esp32c3_intmtx.c athrill_esp32c3_intmtx_fields AthrillEsp32c3Intmtx)
+    endif()
+    list(APPEND state_args "${ATHRILL_TARGET_SOURCE_DIR}/cpu/riscv_state.c" "${ATHRILL_TARGET_SOURCE_DIR}/device/device.c")
+    if(RISCV_ESP32C3)
+      list(APPEND state_args "${ATHRILL_DEVICE_DIR}/src/esp32c3_intmtx.c")
+    endif()
+    add_test(NAME state-fields COMMAND Python3::Interpreter -B "${state_tool}" ${state_args})
+    add_test(NAME state-fields-mutations COMMAND Python3::Interpreter -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/test_state_fields.py" "${state_tool}" ${state_args})
+    set_tests_properties(state-fields state-fields-mutations PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    if(RISCV_ESP32C3 AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-snapshot.elf")
+      foreach(skip 0 1)
+        add_test(NAME snapshot-esp32c3-skip-${skip} COMMAND Python3::Interpreter -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/run.py" $<TARGET_FILE:athrill3>
+          "${RISCV_FIRMWARE_DIR}/esp32c3-snapshot.elf" "${RISCV_FIRMWARE_DIR}/esp32c3-snapshot.dtb" ${skip})
+        set_tests_properties(snapshot-esp32c3-skip-${skip} PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+      endforeach()
+    endif()
+    # The files of firmware-esp32c3-atomvm
+    if(RISCV_ESP32C3 AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin")
+      foreach(skip 0 1)
+        add_test(NAME snapshot-esp32c3-atomvm-skip-${skip} COMMAND Python3::Interpreter -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/atomvm.py" $<TARGET_FILE:athrill3>
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb"
+          "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin" "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" ${skip})
+        set_tests_properties(snapshot-esp32c3-atomvm-skip-${skip} PROPERTIES TIMEOUT 300)
+      endforeach()
+    endif()
     if(RISCV_ESP32C3)
       set(_machine_config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt")
       set(_machine_memory_a "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt")

@@ -14,6 +14,7 @@
 #include "athrill_machine_thread.h"
 #ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
 #include "target_console_input.h"
+#include "machine/machine_state.h"
 #include "riscv_decode.h"
 #if CPU_CONFIG_ESP32C3
 #include "esp32c3_memory.h"
@@ -36,6 +37,18 @@ static std_bool console_read(void *context, uint32 channel, uint64 since, uint8 
 	(void)context;
 	return channel == 0U && cpuemu_console_input_read(since, data);
 }
+
+static std_bool restoring(void *context)
+{
+	(void)context;
+	return athrill_machine_restoring();
+}
+
+static const char *changes_directory(void *context)
+{
+	(void)context;
+	return athrill_machine_changes_directory();
+}
 #endif
 
 static const AthrillDeviceTargetOps target_ops = {
@@ -57,7 +70,7 @@ static const AthrillDeviceTargetOps target_ops = {
 	/* ABI 1.10 REQUIRED operations: target_host.c */
 	riscv_host_console_write, riscv_host_end_batch,
 #ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
-	NULL, console_read
+	NULL, console_read, NULL, NULL, restoring, changes_directory
 #endif
 };
 

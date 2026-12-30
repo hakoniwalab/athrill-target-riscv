@@ -1,0 +1,32 @@
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	compatible = "espressif,esp32c3";
+	interrupt-parent = <&intc>;
+
+	intc: interrupt-controller@600c2000 {
+		compatible = "espressif,esp32c3-intmtx";
+		reg = <0x600c2000 0x800>, <0x600c0028 0x10>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		#address-cells = <0>;
+	};
+
+	timer@60023000 {
+		compatible = "espressif,esp32c3-systimer";
+		reg = <0x60023000 0x1000>;
+		clock-frequency = <16000000>;
+		interrupts = <37>, <38>, <39>;
+	};
+
+	serial@60000000 {
+		compatible = "espressif,esp32c3-uart";
+		reg = <0x60000000 0x1000>;
+		athrill,clock-frequencies = <80000000 17500000 40000000>;
+		athrill,fifo-limits = <512 256>;
+		athrill,console-channel = <0>;
+		interrupts = <21>;
+	};
+};

@@ -15,6 +15,11 @@
 #endif
 #include "std_device_ops.h"
 #include "device_tree.h"
+#ifdef ATHRILL_TARGET_HAS_STATE
+#include "machine/machine_state.h"
+#include "riscv_state.h"
+#include "athrill_device_if.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +29,70 @@
 #endif
 #ifdef EXDEV_ENABLE
 #include "athrill_device.h"
+#endif
+
+#ifdef ATHRILL_TARGET_HAS_STATE
+void target_cpu_state(const AthrillStateParts *parts)
+{
+	CpuType *cpu = &virtual_cpu;
+	TargetCoreType *core = &cpu->cores[0].core;
+	TargetCpuStateType *state = &cpu->target_state;
+	RiscvDeviceState *device = &state->device;
+
+	if (parts->mode == ATHRILL_STATE_LOADED) {
+		cpu->current_core = &cpu->cores[0];
+		riscv_core_loaded(core);
+#if CPU_CONFIG_ESP32C3
+		/* Restore the offer without waking a sleeping hart. */
+		core->reg.csr.mip = esp32c3_intc_pending(&device->esp32c3_intc);
+#endif
+		return;
+	}
+#if CPU_CONFIG_ESP32C3
+	const AthrillStateIo *io = parts->begin(parts->context, "cpu", "", "riscv-esp32c3", 1U);
+#elif CPU_CONFIG_XLEN == 32
+	const AthrillStateIo *io = parts->begin(parts->context, "cpu", "", "riscv-rv32", 1U);
+#else
+	const AthrillStateIo *io = parts->begin(parts->context, "cpu", "", "riscv-rv64", 1U);
+#endif
+	if (io != NULL) {
+		if (io->mode == ATHRILL_STATE_ASK) {
+			if (state->trace_enabled) {
+				io->refuse(io->context, "DEBUG_FUNC_RISCV_TRACE is active");
+			}
+			if (device->failed) {
+				io->refuse(io->context, "a device has failed");
+			}
+#if !CPU_CONFIG_ESP32C3
+			io->refuse(io->context, "PLIC has no snapshot support");
+#endif
+		}
+		riscv_core_state(core, io);
+		ATHRILL_STATE_BOOL(io, device, accessed);
+		ATHRILL_STATE_BYTES(io, device, serial_data);
+		if (io->mode == ATHRILL_STATE_SAVE) {
+			mpu_address_map.read_hint = 0U;
+			mpu_address_map.write_hint = 0U;
+		}
+		parts->end(parts->context);
+	}
+#if CPU_CONFIG_ESP32C3
+	io = parts->begin(parts->context, "interrupt-controller", "", "espressif,esp32c3-intmtx", 1U);
+	if (io != NULL) {
+		athrill_esp32c3_intmtx_fields(&device->esp32c3_intc, io);
+		parts->end(parts->context);
+	}
+#endif
+}
+
+void target_device_state(const AthrillStateParts *parts)
+{
+	RiscvDeviceState *device = &virtual_cpu.target_state.device;
+
+	if (device->runtime != NULL) {
+		athrill_device_state(device->runtime, parts);
+	}
+}
 #endif
 
 void riscv_device_fail(RiscvDeviceState *device)

@@ -87,6 +87,7 @@ ATHRILL_MPU_MAP_DEFINITION = {
 #endif
 			.ops = &serial_ops
 		},
+#if !CPU_CONFIG_ESP32C3
 		{
 			.type = DEVICE, .permission = MPU_ADDRESS_REGION_PERM_ALL,
 			.start = 0xa0000000ULL, .size = 0x200008, .mask = MPU_ADDRESS_REGION_MASK_ALL,
@@ -95,6 +96,7 @@ ATHRILL_MPU_MAP_DEFINITION = {
 #endif
 			.ops = &intc_plic_ops
 		}
+#endif
 	}
 };
 
@@ -104,6 +106,8 @@ void target_mpu_init(MpuAddressMapType *map)
 	RiscvDeviceState *device = &virtual_cpu.target_state.device;
 
 	map->map[MPU_ADDRESS_REGION_INX_SERIAL].data = device->serial_data;
+#if !CPU_CONFIG_ESP32C3
 	map->map[1].data = device->plic.data;
+#endif
 }
 #endif

@@ -129,6 +129,8 @@ The flash image is only read: what a program writes is gone at the end.
 CMake registers the test `firmware-esp32c3-atomvm` when `<build>/firmware` has
 `esp32c3-rom.elf` and `esp32c3-atomvm-flash.bin`, made as above.
 
+A run can be saved and gone on from later: [docs/snapshot.md](docs/snapshot.md).
+
 ### Test programs
 
 `test/esp32c3/build.sh` builds small programs without the ROM and ESP-IDF:
