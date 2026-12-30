@@ -19,6 +19,8 @@ athrill3 --restore ready $run
 The second run goes on in the middle of the start, even of a line, and prints `hello_world` after about 0.2 s, without the start from the
 mask ROM, which takes about 1.5 s (Apple silicon).
 CTest `snapshot-esp32c3-atomvm-skip-0` and `-1` restore at ten moments, from the mask ROM to AtomVM.
+`snapshot-esp32c3-wifi` restores at 15 moments of a program that joins a Wi-Fi network and sends data. That works while the other end is in the
+simulation. With a cable of the host, `DEVICE_CONFIG_WIFI_TCP_PORT`, a restore ends the connection, and the chip joins again by itself.
 
 ## Try the SRAM guest
 

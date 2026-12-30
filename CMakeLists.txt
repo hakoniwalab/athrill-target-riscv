@@ -413,6 +413,11 @@ if(BUILD_TESTING)
         --device-config "${CMAKE_BINARY_DIR}/esp32c3-atomvm-config.txt"
         --elf "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" --clocks 200000000
         --expect "AtomVM finished with return value: ok")
+      add_test(NAME firmware-esp32c3-wifi COMMAND Python3::Interpreter -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/wifi.py" $<TARGET_FILE:athrill3>
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3-wifi.dtb"
+        "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin" "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" run)
+      set_tests_properties(firmware-esp32c3-wifi PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
     endif()
   endif()
   if(ATHRILL_ENABLE_MULTI_INSTANCE AND Python3_FOUND)
@@ -477,6 +482,11 @@ if(BUILD_TESTING)
           "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin" "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" ${skip})
         set_tests_properties(snapshot-esp32c3-atomvm-skip-${skip} PROPERTIES TIMEOUT 300)
       endforeach()
+      add_test(NAME snapshot-esp32c3-wifi COMMAND Python3::Interpreter -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/wifi.py" $<TARGET_FILE:athrill3>
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3-wifi.dtb"
+        "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin" "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" snapshot)
+      set_tests_properties(snapshot-esp32c3-wifi PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
     endif()
     if(RISCV_ESP32C3)
       set(_machine_config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt")

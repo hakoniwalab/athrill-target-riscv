@@ -132,6 +132,19 @@ CMake registers the test `firmware-esp32c3-atomvm` when `<build>/firmware` has
 
 A run can be saved and gone on from later: [docs/snapshot.md](docs/snapshot.md).
 
+### Wi-Fi
+
+With `boards/esp32c3/esp32c3-wifi.dtb` instead of `esp32c3.dtb` the chip has Wi-Fi, and an access point `myssid` without a password is near.
+A small computer behind it gives an address and returns what it gets on port 7 of UDP and TCP. All of that is in the simulation, and each run
+is the same.
+
+`test/esp32c3/wifi.erl` joins, sends data and checks what comes back. The tests `firmware-esp32c3-wifi` and, with
+`ATHRILL_ENABLE_MULTI_INSTANCE=ON`, `snapshot-esp32c3-wifi` need the files above and `erlc`, the compiler of Erlang. They also try another
+name and a password, which the program must not get in with.
+
+To reach the host and the Internet instead: [the board's README](https://github.com/hakoniwalab/athrill-device/blob/main/boards/esp32c3/README.md#wi-fi).
+There is no encryption yet. Use an empty password.
+
 ### Test programs
 
 `test/esp32c3/build.sh` builds small programs without the ROM and ESP-IDF:
