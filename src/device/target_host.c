@@ -3,9 +3,9 @@
  * required interface, after the STM32 target's (athrill-target-stm32
  * src/device/target_host.c) with 64-bit addresses.
  *
- * Every access to a model's registers ends the CPU batch, as every access to
- * the target's own device registers does (mmio_register.h): the target's
- * rule, the same for every model.
+ * Writes end the CPU batch. On the ESP32-C3 without plugins, a model calls
+ * end_batch on a read whose effect the next instruction must see. Other
+ * machines end the batch on every read.
  *
  * Interrupt specifiers: <&plic source flags> is a PLIC source (the PLIC is
  * target-owned); <&hlic n> is the hart's local interrupt n (a mip bit).
@@ -48,7 +48,13 @@ static Std_ReturnType mmio_get(MpuAddressRegionType *region, AthrillAddrType add
                                uint32 size, uint64 *value)
 {
 	MmioAdapter *adapter = mmio_of(region);
+#if CPU_CONFIG_ESP32C3
+	if (virtual_cpu.target_state.device.has_plugins) {
+		riscv_device_accessed = TRUE;
+	}
+#else
 	riscv_device_accessed = TRUE;
+#endif
 	if (!adapter->active || adapter->ops->read(adapter->instance, address, size, value) != 0) {
 		return STD_E_INVALID;
 	}

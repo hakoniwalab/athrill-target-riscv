@@ -353,8 +353,8 @@ static inline std_bool code_unchanged(const RiscvDecodedInsn *decoded)
 /*
  * Batched execution (ATHRILL_TARGET_BATCH_CLOCKS, see std_cpu_ops.h).
  *
- * A batch continues unless the CPU halted or the last instruction touched
- * a device register (which may have moved a device event).
+ * A batch continues unless the CPU halted or a device needs a tick
+ * before the next instruction.
  */
 static std_bool batch_can_continue(CpuType *cpu, const TargetCoreType *core)
 {
@@ -422,7 +422,7 @@ static inline std_bool execute_cached(CpuType *cpu, TargetCoreType *core, CoreId
  *
  * Within a block nothing but the instructions changes the interrupt state
  * (mip, mie, mstatus.MIE, the privilege): CSR accesses and mret end it,
- * and a device register access ends it (and the batch) right after the
+ * and a device request to end the batch stops it right after the
  * instruction, as in execute_cached(). An instruction that traps leaves the
  * pc off the next entry and ends it too. So a block that starts with no
  * interrupt to take (intc_interrupt_takeable(); one pending but globally

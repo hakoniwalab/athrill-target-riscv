@@ -371,6 +371,30 @@ if(BUILD_TESTING)
           --elf "${RISCV_FIRMWARE_DIR}/esp32c3-${_program}-test.elf" --clocks 6000000)
       endif()
     endforeach()
+    if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-batch-test.elf")
+      # Count ticks and supply console input only in the test executable.
+      add_executable(athrill-esp32c3-batch-test "${ATHRILL_MAIN_ENTRY_SOURCE}"
+        src/device/device_tree.c test/esp32c3/batch_host.c)
+      riscv_target(athrill-esp32c3-batch-test)
+      target_compile_definitions(athrill-esp32c3-batch-test PRIVATE athrill_device_tick=batch_tick)
+      target_link_libraries(athrill-esp32c3-batch-test PRIVATE ${RISCV_EXECUTABLE_LIBRARIES})
+      set(batch_plugin)
+      if(EXISTS "${ATHRILL_DEVICE_DIR}/tests/test_plugin.c")
+        if(NOT TARGET test_plugin_good)
+          add_library(test_plugin_good MODULE "${ATHRILL_DEVICE_DIR}/tests/test_plugin.c")
+          target_compile_definitions(test_plugin_good PRIVATE ATHRILL_DEVICE_STANDALONE_TYPES)
+          target_include_directories(test_plugin_good PRIVATE "${ATHRILL_DEVICE_DIR}/include")
+        endif()
+        add_dependencies(athrill-esp32c3-batch-test test_plugin_good)
+        set(batch_plugin $<TARGET_FILE:test_plugin_good>)
+      endif()
+      add_test(NAME esp32c3-batch COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/batch.py"
+        $<TARGET_FILE:athrill-esp32c3-batch-test>
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+        "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
+        "${RISCV_FIRMWARE_DIR}/esp32c3-batch-test.elf" ${batch_plugin})
+    endif()
     # The chip's own ROM and an official image of AtomVM, which the user gets: README.md.
     if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin")
       file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-atomvm-config.txt"
