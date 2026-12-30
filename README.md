@@ -47,8 +47,9 @@ common Athrill options, memory map, and core parameters.
   registers are athrill-device models. The target keeps the hart's local
   interrupts, the PLIC and a bring-up byte output register at `0x10000000`.
   The build needs athrill-device next to this checkout
-  (`-DATHRILL_DEVICE_DIR` to place it elsewhere). Every device register
-  access ends the CPU batch, so devices see the clock of the access.
+  (`-DATHRILL_DEVICE_DIR` to place it elsewhere). On Erbium every device
+  register access ends the CPU batch. On the ESP32-C3 without plugins,
+  models call `end_batch` for reads that need a tick before the next instruction.
 - **Software:** NuttX `minion:nsh` boots, NuttX `ostest` passes, PX4
   `aifoundry_erbium_default` runs (see [PX4](#px4)), and Zephyr's samples run (see [Zephyr](#zephyr)).
 - **Decoder:** mask/match tables generated from `riscv-opcodes` (see below),
@@ -138,9 +139,12 @@ A run can be saved and gone on from later: [docs/snapshot.md](docs/snapshot.md).
 ```sh
 test/esp32c3/build.sh <build>/firmware/esp32c3-uart-test.elf uart_test.c
 test/esp32c3/build.sh <build>/firmware/esp32c3-interrupt-test.elf interrupt_test.c
+test/esp32c3/build.sh <build>/firmware/esp32c3-batch-test.elf batch_test.c
 ```
 
-The tests `firmware-esp32c3-uart` and `firmware-esp32c3-interrupt` take them from there, else from `test/prebuilt`.
+The tests `firmware-esp32c3-uart`, `firmware-esp32c3-interrupt` and `esp32c3-batch` take
+them from there, else from `test/prebuilt`. The batch test compares the console, final CPU
+state and end clock with one instruction per batch and counts device ticks.
 
 ## Faster: a block JIT
 

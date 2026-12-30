@@ -36,6 +36,7 @@ device.c RiscvDeviceState.mmio mappings made at startup
 device.c RiscvDeviceState.numeric_host_values host configuration
 device.c RiscvDeviceState.numeric_host_value_count host configuration
 device.c RiscvDeviceState.plugin_mappings host configuration
+device.c RiscvDeviceState.has_plugins derived from the machine's plugin configuration # only esp32c3
 device.c RiscvDeviceState.plic absent on C3 and refuses a save when mapped
 device.c RiscvDeviceState.esp32c3_intc separate interrupt-controller part # only esp32c3
 device.c RiscvDeviceState.intc_mapped set during startup # only esp32c3

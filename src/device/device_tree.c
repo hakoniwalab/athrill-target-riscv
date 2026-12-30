@@ -146,6 +146,9 @@ std_bool riscv_device_tree_build(void)
 	char *path = NULL;
 	int plugin_count;
 	riscv_device_tree_destroy();
+#if CPU_CONFIG_ESP32C3
+	device->has_plugins = FALSE;
+#endif
 	device->numeric_host_value_count = 0U;
 	if (riscv_host_config_string("DEVICE_CONFIG_DEVICE_TREE", &path) != STD_E_OK) {
 		return FALSE;
@@ -179,6 +182,10 @@ std_bool riscv_device_tree_build(void)
 	options.dtb_path = path;
 	options.plugins = plugins;
 	options.plugin_count = (uint32)plugin_count;
+#if CPU_CONFIG_ESP32C3
+	/* MMIO registration does not identify the model's provider. */
+	device->has_plugins = plugin_count != 0;
+#endif
 	options.target_compatibles = target_compatibles;
 	options.target_compatible_count = sizeof(target_compatibles) / sizeof(target_compatibles[0]);
 	options.maximum_dtb_size = 16U * 1024U * 1024U;

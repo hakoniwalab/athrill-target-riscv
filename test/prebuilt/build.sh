@@ -26,6 +26,7 @@ rv64() {	# NAME DIRECTORY ARCHITECTURE [OPTION]
 
 esp32c3 esp32c3-uart-test uart_test.c
 esp32c3 esp32c3-interrupt-test interrupt_test.c
+esp32c3 esp32c3-batch-test batch_test.c
 esp32c3 esp32c3-snapshot ../snapshot/guest.S
 $dtc -I dts -O dtb -o "$output/esp32c3-snapshot.dtb" "$root/snapshot/board.dts"
 # With M: a division then needs no function of the compiler's library.
