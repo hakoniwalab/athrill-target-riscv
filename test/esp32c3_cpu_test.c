@@ -399,11 +399,6 @@ static void check_fetch_and_wfi(void)
 	core->reg.pc = SRAM_CODE + 4U;
 	run(1U);
 	check("wfi retires", 1U, core->reg.csr.mpccr);
-	intc_set_local_interrupt(0, 3U, TRUE);
-	intc_set_local_interrupt(0, 7U, TRUE);
-	intc_set_local_interrupt(0, 11U, TRUE);
-	check("mie", 0U, core->reg.csr.mie);
-	check("mip", 0U, core->reg.csr.mip);
 	check("no interrupt", FALSE, intc_take_interrupt(core, &cause));
 	check("still waiting", TRUE, cpu_is_halt(0));
 	check("waiting clock", STD_E_OK, cpu_supply_clock(0));
@@ -426,6 +421,43 @@ static void check_misaligned(uint32 address)
 	}
 	check("misaligned lw", RISCV_EXEC_RETIRED, execute(0x0000a183U));
 	check("loaded word", 0x12345678U, core->reg.x[3]);
+}
+
+static void check_interrupts(void)
+{
+	uint32 cause = 0U;
+
+	cpu_reset(0);
+	mpu_put_data32(0, SRAM_CODE, 0x10500073U); /* wfi */
+	mpu_put_data32(0, SRAM_CODE + 4U, 0x00100293U); /* addi x5, x0, 1 */
+	write_csr(0x305U, SRAM_CODE + 0x100U);
+	core->reg.pc = SRAM_CODE;
+	run(1U);
+	check("waits", TRUE, cpu_is_halt(0));
+	intc_set_local_interrupt(0, 27U, TRUE);
+	check("an interrupt ends the wait", FALSE, cpu_is_halt(0));
+	check("mstatus.MIE is off", FALSE, intc_take_interrupt(core, &cause));
+	run(1U);
+	check("the next instruction runs", 1U, core->reg.x[5]);
+	write_csr(0x300U, 8U);
+	core->reg.pc = SRAM_CODE + 4U;
+	run(1U);
+	check("vector", SRAM_CODE + 0x100U + 4U * 27U, core->reg.pc);
+	read_csr("mcause", 0x342U, 0x8000001bU);
+	read_csr("mepc", 0x341U, SRAM_CODE + 4U);
+	read_csr("MIE saved", 0x300U, 0x1880U);
+	intc_set_local_interrupt(0, 27U, FALSE);
+	write_csr(0x300U, 8U);
+	check("gone", FALSE, intc_take_interrupt(core, &cause));
+	intc_set_local_interrupt(0, 1U, TRUE);
+	check("offered again", TRUE, intc_take_interrupt(core, &cause));
+	check("lowest number", 1U, cause);
+	intc_set_local_interrupt(0, 1U, FALSE);
+	intc_set_local_interrupt(0, 31U, TRUE);
+	check("highest number", TRUE, intc_take_interrupt(core, &cause) && cause == 31U);
+	core->reg.csr.mstatus = 0U;
+	core->reg.privilege = RISCV_PRIV_U;
+	check("U-mode always takes it", TRUE, intc_take_interrupt(core, &cause));
 }
 
 static void check_stale_code(void)
@@ -770,6 +802,7 @@ int main(void)
 	check_fetch_and_wfi();
 	check_misaligned(SRAM_DATA + 1U);
 	check_misaligned(SRAM_DATA + SRAM_SIZE - 1U);
+	check_interrupts();
 	check_stale_code();
 	check_decode_pages();
 	check_decode_directory();

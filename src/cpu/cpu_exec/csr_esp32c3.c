@@ -16,6 +16,8 @@ void riscv_esp32c3_reset(TargetCoreType *core)
 	/* TRM 1.4.2 and 1.7.5: the other fields start at zero. */
 	csr->mtvec = 1U;
 	csr->utvec = 1U;
+	/* TRM 1.5.2: there is no mie. The interrupt controller masks; mip is what it offers. */
+	csr->mie = 0xffffffffU;
 	csr->mpcmr = COUNT_ENABLE | COUNT_SATURATE;
 	for (i = 0U; i < 8U; i++) {
 		csr->tdata1[i] = TDATA1_FIXED;

@@ -3,12 +3,6 @@
 
 void intc_set_local_interrupt(CoreIdType core_id, uint32 cause, std_bool level)
 {
-#if CPU_CONFIG_ESP32C3
-	/* TRM 1.5.2: the interrupt controller replaces mie and mip. */
-	(void)core_id;
-	(void)cause;
-	(void)level;
-#else
 	TargetCoreType *core;
 	RiscvReg mask;
 
@@ -17,7 +11,7 @@ void intc_set_local_interrupt(CoreIdType core_id, uint32 cause, std_bool level)
 	}
 	core = &virtual_cpu.cores[core_id].core;
 	mask = (RiscvReg)1U << cause;
-#if CPU_CONFIG_XLEN == 32
+#if CPU_CONFIG_XLEN == 32 && !CPU_CONFIG_ESP32C3
 	if ((mask & RISCV_MACHINE_INTERRUPTS) == 0U) {
 		return;
 	}
@@ -30,7 +24,6 @@ void intc_set_local_interrupt(CoreIdType core_id, uint32 cause, std_bool level)
 	if ((core->reg.csr.mip & core->reg.csr.mie) != 0U) {
 		core->is_halt = FALSE;
 	}
-#endif
 }
 
 void intc_cpu_trigger_interrupt(CoreIdType core_id, int intno)
@@ -47,6 +40,10 @@ std_bool intc_take_interrupt(TargetCoreType *core, uint32 *cause)
 	if (!intc_interrupt_takeable(core)) {
 		return FALSE;
 	}
+#if CPU_CONFIG_ESP32C3
+	/* The interrupt controller offers one at a time. */
+	*cause = (uint32)__builtin_ctz(pending);
+#else
 	if ((pending & (1ULL << 11U)) != 0U) {
 		*cause = 11U;
 #if CPU_CONFIG_XLEN == 32
@@ -58,5 +55,6 @@ std_bool intc_take_interrupt(TargetCoreType *core, uint32 *cause)
 	} else {
 		*cause = 3U;
 	}
+#endif
 	return TRUE;
 }
