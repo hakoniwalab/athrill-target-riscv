@@ -5,7 +5,7 @@
  * execute_block(): the same block (build_block()), the same checks after
  * each instruction, the same counter updates. Only how the instructions run
  * differs: integer arithmetic, logic, shifts, branches and jumps have
- * native paths, as do RV64 Erbium loads and stores. The rest call the
+ * native paths, as do RV32 and RV64 Erbium loads and stores. The rest call the
  * execute functions in the block. Rules kept by the translation:
  *   - (*clock) and pc are up to date before every call and at every exit;
  *     a native instruction only counts, its pc and clock are written later;
@@ -105,6 +105,8 @@ struct RiscvJitState {
 #if CPU_CONFIG_XLEN == 64
 	RiscvJitWindowKey window_key;
 	std_bool window_known;
+#else
+	uint64 read_fills, write_fills, memory_clears, write_evictions;
 #endif
 	RiscvJitCtx ctx;
 #ifdef ATHRILL_JIT_DIFF_TEST
@@ -113,6 +115,120 @@ struct RiscvJitState {
 	uint64 test_taken_branches;
 #endif
 };
+
+#if CPU_CONFIG_XLEN == 32
+#define RV_PAGE_SIZE (1U << RISCV_DECODE_PAGE_SHIFT)
+#define RV_PAGE_MASK (RV_PAGE_SIZE - 1U)
+#define RV_EMPTY_TAG UINT64_MAX
+#define RV_ENTRY_SHIFT 4U
+_Static_assert(sizeof(RiscvJitPage) == (1U << RV_ENTRY_SHIFT), "JIT page entry size");
+
+static RiscvJitPage *riscv_jit_page(RiscvJitPage *pages, uint64 base)
+{
+	return &pages[(base >> RISCV_DECODE_PAGE_SHIFT) & (RISCV_JIT_PAGE_COUNT - 1U)];
+}
+
+void riscv_jit_memory_clear(TargetCoreType *core)
+{
+	RiscvJitMemory *memory = &core->jit_memory;
+	struct RiscvJitState *jit = virtual_cpu.target_state.jit;
+
+	for (uint32 i = 0U; i < RISCV_JIT_PAGE_COUNT; i++) {
+		memory->read[i].tag = RV_EMPTY_TAG;
+		memory->write[i].tag = RV_EMPTY_TAG;
+	}
+	memory->refused[0] = RV_EMPTY_TAG;
+	memory->refused[1] = RV_EMPTY_TAG;
+	memory->pmp_epoch = core->pmp_epoch;
+	memory->privilege = core->reg.privilege;
+	if (jit != NULL) {
+		jit->memory_clears++;
+	}
+}
+
+static void riscv_jit_drop_write(TargetCoreType *core, uint64 base)
+{
+	RiscvJitPage *page = riscv_jit_page(core->jit_memory.write, base);
+
+	if (page->tag == base) {
+		page->tag = RV_EMPTY_TAG;
+		if (virtual_cpu.target_state.jit != NULL) {
+			virtual_cpu.target_state.jit->write_evictions++;
+		}
+	}
+}
+
+void riscv_jit_page_decoded(TargetCoreType *core, uint64 base)
+{
+	/* The last instruction can reach two bytes into the next page.
+	 * Translate each affected page separately at the SRAM 1 boundaries. */
+	for (uint64 page = base; page <= base + RV_PAGE_SIZE; page += RV_PAGE_SIZE) {
+		riscv_jit_drop_write(core, page);
+#if CPU_CONFIG_ESP32C3
+		if (page - ESP32C3_SRAM1_CODE < ESP32C3_SRAM1_SIZE) {
+			riscv_jit_drop_write(core, page - ESP32C3_SRAM1_CODE + ESP32C3_SRAM1_DATA);
+		}
+#endif
+	}
+}
+
+static std_bool riscv_jit_writable_page(TargetCoreType *core, uint64 base)
+{
+#if CPU_CONFIG_ESP32C3
+	/* Fetch uses the instruction bus. Find its predecessor after translating. */
+	if (base - ESP32C3_SRAM1_DATA < ESP32C3_SRAM1_SIZE) {
+		base += ESP32C3_SRAM1_CODE - ESP32C3_SRAM1_DATA;
+	}
+#endif
+	return riscv_decode_page(core, base) == NULL &&
+		(base == 0U || riscv_decode_page(core, base - RV_PAGE_SIZE) == NULL);
+}
+
+/* Use the address before execution, since rd can be rs1. The bus lookup
+ * supplies a separate window and never calls a device operation. */
+static void riscv_jit_memory_fill(TargetCoreType *core, const RiscvDecodedInsn *entry)
+{
+	uint32 opcode = entry->instruction & 0x7fU;
+	if (opcode != 0x03U && opcode != 0x23U) {
+		return;
+	}
+	std_bool store = opcode == 0x23U;
+	uint64 address = (RiscvReg)(core->reg.x[entry->rs1] + entry->immediate);
+	uint64 base = address & ~(uint64)RV_PAGE_MASK;
+	uint32 width = 1U << (entry->aux & 3U);
+	uint64 *refused = &core->jit_memory.refused[store ? 1U : 0U];
+	AthrillAddrType start, size;
+	uint8 *data;
+	std_bool writable;
+
+	/* A program that waits for a device reads the same page again and again. */
+	if (base == *refused) {
+		return;
+	}
+	*refused = base;
+	if (mpu_get_memory_window(core->core_id, address, &start, &size, &data, &writable) != STD_E_OK ||
+	    base < start || base + RV_PAGE_SIZE > (uint64)start + size ||
+	    address + width > (uint64)start + size) {
+		return;
+	}
+	if (store && (!writable || !riscv_jit_writable_page(core, base))) {
+		return;
+	}
+	if (!riscv_pmp_check(core, base, RV_PAGE_SIZE, store ? CpuMemoryAccess_WRITE : CpuMemoryAccess_READ)) {
+		return;
+	}
+	struct RiscvJitState *jit = virtual_cpu.target_state.jit;
+	RiscvJitPage *page = riscv_jit_page(store ? core->jit_memory.write : core->jit_memory.read, base);
+	page->bias = (uint64)(uintptr_t)data - start;
+	page->tag = base;
+	*refused = RV_EMPTY_TAG;
+	if (store) {
+		jit->write_fills++;
+	} else {
+		jit->read_fills++;
+	}
+}
+#endif
 
 void riscv_jit_code_changed(void)
 {
@@ -157,6 +273,11 @@ void riscv_jit_report(FILE *stream)
 		jit->blocks_run, st.inserts, st.blocks, st.code_bytes, st.stale, st.flushes,
 		jit->translate_failures, jit->insns_native, jit->insns_called);
 	fprintf(stream, "INFO: JIT chain links held=%u\n", athrill_jit_state_links(jit->domain));
+#if CPU_CONFIG_XLEN == 32
+	fprintf(stream, "INFO: JIT read pages fills=%" PRIu64 " clears=%" PRIu64
+		" write pages fills=%" PRIu64 " clears=%" PRIu64 " decode evictions=%" PRIu64 "\n",
+		jit->read_fills, jit->memory_clears, jit->write_fills, jit->memory_clears, jit->write_evictions);
+#endif
 	{
 		uint32 n;
 		uint64 cumulative = 0U;
@@ -231,6 +352,9 @@ void riscv_jit_destroy(void)
 	if (jit == NULL) {
 		return;
 	}
+#if CPU_CONFIG_XLEN == 32
+	riscv_jit_memory_clear(&virtual_cpu.cores[0].core);
+#endif
 	virtual_cpu.target_state.jit = NULL;
 	/* Blocks can call back into decoded entries. Free them before the pages. */
 	athrill_jit_cache_destroy(jit->cache);
@@ -287,6 +411,9 @@ static inline int riscv_jit_execute(TargetCoreType *core, RiscvJitCtx *ctx, cons
 
 	*ctx->clock += ctx->pending;
 	core->reg.pc = entry->pc;
+#if CPU_CONFIG_XLEN == 32
+	riscv_jit_memory_fill(core, entry);
+#endif
 	retired = entry->execute(core, entry);
 	if (core->reg.pc == entry->pc) {
 		athrill_idle_spin_halt_after_execute(ctx->id, entry->pc);
@@ -558,7 +685,6 @@ static std_bool riscv_jit_emit_native(AthrillJitBuilder *b, const RiscvDecodedIn
 	return TRUE;
 }
 
-#if CPU_CONFIG_XLEN == 64
 /*
  * The integer loads and stores and flw/fsw: size, sign extension, store,
  * float. FALSE: not one.
@@ -569,6 +695,7 @@ static std_bool riscv_jit_memory_kind(RiscvDecodedExecutor x, uint8 *size, std_b
 	*sign_extend = FALSE;
 	*store = FALSE;
 	*fp = FALSE;
+#if CPU_CONFIG_XLEN == 64
 	if (x == op_exec_flw) {
 		*size = 4U;
 		*fp = TRUE;
@@ -576,7 +703,9 @@ static std_bool riscv_jit_memory_kind(RiscvDecodedExecutor x, uint8 *size, std_b
 		*size = 4U;
 		*store = TRUE;
 		*fp = TRUE;
-	} else if (x == op_exec_lb) {
+	} else
+#endif
+	if (x == op_exec_lb) {
 		*size = 1U;
 		*sign_extend = TRUE;
 	} else if (x == op_exec_lh) {
@@ -585,14 +714,18 @@ static std_bool riscv_jit_memory_kind(RiscvDecodedExecutor x, uint8 *size, std_b
 	} else if (x == op_exec_lw) {
 		*size = 4U;
 		*sign_extend = TRUE;
+#if CPU_CONFIG_XLEN == 64
 	} else if (x == op_exec_ld) {
 		*size = 8U;
+#endif
 	} else if (x == op_exec_lbu) {
 		*size = 1U;
 	} else if (x == op_exec_lhu) {
 		*size = 2U;
+#if CPU_CONFIG_XLEN == 64
 	} else if (x == op_exec_lwu) {
 		*size = 4U;
+#endif
 	} else if (x == op_exec_sb) {
 		*size = 1U;
 		*store = TRUE;
@@ -602,15 +735,18 @@ static std_bool riscv_jit_memory_kind(RiscvDecodedExecutor x, uint8 *size, std_b
 	} else if (x == op_exec_sw) {
 		*size = 4U;
 		*store = TRUE;
+#if CPU_CONFIG_XLEN == 64
 	} else if (x == op_exec_sd) {
 		*size = 8U;
 		*store = TRUE;
+#endif
 	} else {
 		return FALSE;
 	}
 	return TRUE;
 }
 
+#if CPU_CONFIG_XLEN == 64
 static uint32 riscv_jit_size_index(uint8 size)
 {
 	if (size == 1U) {
@@ -627,7 +763,8 @@ static uint32 riscv_jit_size_index(uint8 size)
 
 #endif
 /*
- * A load or store with a direct path and the C path:
+ * A load or store with a direct path and the C path. RV32 looks up the
+ * page on each access. RV64 Erbium uses the window at the start of the run:
  *
  *   t0 = addr = x[rs1] + imm
  *   if (addr - lo) >= limit -> C path          (outside the window, or PMP)
@@ -640,7 +777,7 @@ static uint32 riscv_jit_size_index(uint8 size)
  * goes on as execute_block() does. The C path is a called instruction,
  * placed after the block's end (riscv_jit_emit_c_paths()) so that the
  * direct paths run straight through.
- * A load to x0 (no effect) and an Erbium-incompatible build stay called.
+ * A load to x0 stays called so it can still trap or access a device.
  */
 typedef struct {
 	AthrillJitLabel *start;
@@ -652,7 +789,6 @@ typedef struct {
 	uint64 target;
 } RiscvJitCPath;
 
-#if CPU_CONFIG_XLEN == 64
 static std_bool riscv_jit_emit_memory(AthrillJitBuilder *b, const RiscvDecodedInsn *e, uint32 pending, std_bool last,
 				      RiscvJitCPath *c_path)
 {
@@ -660,18 +796,19 @@ static std_bool riscv_jit_emit_memory(AthrillJitBuilder *b, const RiscvDecodedIn
 	std_bool sign_extend;
 	std_bool store;
 	std_bool fp;
+#if CPU_CONFIG_XLEN == 64
 	uint32 k;
 
 	if (!CPU_CONFIG_ERBIUM_COMPAT) {
 		return FALSE;
 	}
+#endif
 	if (!riscv_jit_memory_kind(e->execute, &size, &sign_extend, &store, &fp)) {
 		return FALSE;
 	}
 	if (!store && !fp && (e->rd == 0U)) {
 		return FALSE;	/* f0 is a register like any other */
 	}
-	k = riscv_jit_size_index(size);
 	c_path->start = athrill_jit_label_new(b);
 	c_path->resume = athrill_jit_label_new(b);
 	c_path->entry = e;
@@ -680,6 +817,32 @@ static std_bool riscv_jit_emit_memory(AthrillJitBuilder *b, const RiscvDecodedIn
 	c_path->taken = FALSE;
 	c_path->target = 0U;
 
+#if CPU_CONFIG_XLEN == 32
+	AthrillJitTable table = {
+		.entries = store ? offsetof(TargetCoreType, jit_memory.write) : offsetof(TargetCoreType, jit_memory.read),
+		.address_shift = RISCV_DECODE_PAGE_SHIFT - RV_ENTRY_SHIFT,
+		.offset_mask = (RISCV_JIT_PAGE_COUNT - 1U) * sizeof(RiscvJitPage),
+		.tag = offsetof(RiscvJitPage, tag),
+		.bias = offsetof(RiscvJitPage, bias),
+		.compared = ~(uint64)RV_PAGE_MASK,
+		.maximum = RV_PAGE_SIZE - size,
+	};
+	if (!CPU_CONFIG_MISALIGNED_DATA) {
+		table.compared |= size - 1U;
+	}
+	/* Wrap the sum to XLEN before using it as a host address offset. */
+	AthrillJitOperand address = athrill_jit_temp(0U, 4);
+	athrill_jit_alu(b, ATHRILL_JIT_ADD, address, RV_X(e->rs1), athrill_jit_imm(e->immediate));
+	athrill_jit_mov(b, RV_T0, address);
+	athrill_jit_look_up(b, RV_T1, RV_T0, &table, c_path->start);
+	if (store) {
+		athrill_jit_store_host(b, RV_X(e->rs2), RV_T0, RV_T1, size);
+	} else {
+		athrill_jit_load_host(b, RV_T1, RV_T0, RV_T1, size, sign_extend);
+		athrill_jit_mov(b, RV_X(e->rd), RV_T1);
+	}
+#else
+	k = riscv_jit_size_index(size);
 	if (fp) {
 		/* the FPU off (mstatus.FS = 0): the C path (an illegal instruction) */
 		athrill_jit_alu(b, ATHRILL_JIT_AND, RV_T1, RV_MSTATUS, athrill_jit_imm((sint64)RISCV_JIT_MSTATUS_FS));
@@ -708,11 +871,10 @@ static std_bool riscv_jit_emit_memory(AthrillJitBuilder *b, const RiscvDecodedIn
 		athrill_jit_jump_if(b, ATHRILL_JIT_GEU, RV_T1, RV_CTX64(read_limit[k]), c_path->start);
 		athrill_jit_load_host(b, RV_X(e->rd), RV_T0, RV_CTX64(bias), size, sign_extend);
 	}
+#endif
 	athrill_jit_label_place(b, c_path->resume);
 	return TRUE;
 }
-
-#endif
 
 /*
  * An exit to a known pc, with pc and clock written: a chain exit, so that
@@ -978,14 +1140,11 @@ static AthrillJitCode *riscv_jit_translate(struct RiscvJitState *jit, const Risc
 		}
 		athrill_jit_count(b, 1U);
 		pending++;
-#if CPU_CONFIG_XLEN == 64
 		if (riscv_jit_emit_memory(b, e, pending, last, &c_paths[c_path_count])) {
 			c_path_count++;
 			jit->insns_native++;
 			last_native = TRUE;
-		} else
-#endif
-		if (riscv_jit_emit_branch(b, e, pending, &c_paths[c_path_count])) {
+		} else if (riscv_jit_emit_branch(b, e, pending, &c_paths[c_path_count])) {
 			c_path_count++;
 			jit->insns_native++;
 			last_native = TRUE;
@@ -1162,6 +1321,12 @@ uint64 jit_execute_block(CpuType *cpu, TargetCoreType *core, CoreIdType id, uint
 	ctx->chain_slot = 0U;
 	ctx->indirect_miss = 0U;
 #if CPU_CONFIG_XLEN == 32
+	/* PMP uses only the epoch and privilege. SYSTEM ends the block without
+	 * chaining, and a memory trap sets access_fault and exits the run. */
+	if (core->jit_memory.pmp_epoch != core->pmp_epoch ||
+	    core->jit_memory.privilege != core->reg.privilege) {
+		riscv_jit_memory_clear(core);
+	}
 	riscv_begin_count_rv32(core);
 #endif
 	done = athrill_jit_code_run(code, core, ctx);

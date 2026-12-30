@@ -29,7 +29,7 @@ common Athrill options, memory map, and core parameters.
   Supervisor CSRs are stored but Supervisor mode is not used yet.
 - **RV32** (`-DRISCV_XLEN=32`, a build of its own): a plain RV32IMC hart with
   Zicsr, Zifencei and Zicntr without `time`, Machine and User mode and 16 PMP
-  entries, without FPU, JIT or a board so far. Misaligned loads and stores
+  entries, without FPU or a board. Misaligned loads and stores
   trap, `mstatus.MPRV` reads 0, and the CSRs are in
   `src/cpu/cpu_exec/csr_rv32.c`. The RV64 build does not contain this code.
 - **Erbium behaviour** (default, `-DRISCV_ERBIUM_COMPAT=ON`): misaligned scalar
@@ -149,8 +149,12 @@ state and end clock with one instruction per batch and counts device ticks.
 ## Faster: a block JIT
 
 An optional JIT translates each block of the firmware into host code once, with
-[sljit](https://github.com/zherczeg/sljit), and chains the blocks: integer arithmetic, loads and stores, branches,
-jumps and single-precision loads and stores run as host code; everything else calls the interpreter's own code.
+[sljit](https://github.com/zherczeg/sljit), and chains the blocks. Integer arithmetic, branches and jumps
+run as host code. RV64 Erbium also runs integer and single-precision loads and stores directly.
+On RV32 and ESP32-C3, `lb`, `lbu`, `lh`, `lhu`, `lw`, `sb`, `sh` and `sw` use separate
+64-entry read and write tables for 4 KiB pages of RAM and ROM. A hit runs without a C call.
+The interpreter handles misses, devices, loads to x0, stores that may touch decoded code and
+accesses crossing a page. Misaligned accesses within a page can run directly on ESP32-C3.
 **The output stays bit-identical.**
 
 PX4 `aifoundry_erbium_mavlink`, 15 virtual seconds, Apple M2 Pro, the same binary (2026-11-10):

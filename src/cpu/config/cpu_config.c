@@ -48,6 +48,9 @@ static void reset_core(TargetCoreType *core)
 	memset(core, 0, sizeof(*core));
 	core->core_id = id;
 	core->reg.privilege = RISCV_PRIV_M;
+#if defined(ATHRILL_ENABLE_JIT) && CPU_CONFIG_XLEN == 32
+	riscv_jit_memory_clear(core);
+#endif
 #if CPU_CONFIG_XLEN == 32
 	core->reg.csr.misa = RISCV_MISA32;
 #if CPU_CONFIG_ESP32C3

@@ -121,6 +121,21 @@ typedef struct {
     RiscvPrivilege pmp_privilege;
 } RiscvMemoryWindow;
 
+#if defined(ATHRILL_ENABLE_JIT) && CPU_CONFIG_XLEN == 32
+#define RISCV_JIT_PAGE_COUNT 64U
+typedef struct {
+    uint64 tag, bias;
+} RiscvJitPage;
+
+typedef struct {
+    RiscvJitPage read[RISCV_JIT_PAGE_COUNT];
+    RiscvJitPage write[RISCV_JIT_PAGE_COUNT];
+    uint64 refused[2];	/* the page that was last kept out of each table */
+    uint64 pmp_epoch;
+    RiscvPrivilege privilege;
+} RiscvJitMemory;
+#endif
+
 typedef struct TargetCoreTypeTag {
     uint32 real_elaps;
     CoreIdType core_id;
@@ -149,6 +164,9 @@ typedef struct TargetCoreTypeTag {
     uint64 decode_lo, decode_hi;
 #if CPU_CONFIG_ESP32C3
 	std_bool warned_trigger, warned_counter;
+#endif
+#if defined(ATHRILL_ENABLE_JIT) && CPU_CONFIG_XLEN == 32
+    RiscvJitMemory jit_memory;
 #endif
 } TargetCoreType;
 

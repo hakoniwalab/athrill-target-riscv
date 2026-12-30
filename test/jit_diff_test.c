@@ -7,6 +7,12 @@
 #include "device_access.h"
 #include "device_tree.h"
 #include "mpu_ops.h"
+#if CPU_CONFIG_XLEN == 32
+#include "csr_rv32.h"
+#include "pmp.h"
+#include "riscv_jit.h"
+#include "riscv_state.h"
+#endif
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,8 +73,57 @@ int symbol_get_func(char *name, uint32 length, AthrillAddrType *address, uint32 
 	return 0;
 }
 
+#if CPU_CONFIG_XLEN == 32
+#define PAGE_SIZE (1U << RISCV_DECODE_PAGE_SHIFT)
+#define TEST_RAM (2U * PAGE_SIZE)
+#define TEST_ROM 0x8000U
+#define TEST_DEVICE 0x9000U
+#define TEST_PARTIAL 0xa000U
+#define TEST_CODE 0x40010000U
+
+/* Sparse guest addresses backed by the test RAM. Only the two pages around
+ * each end of SRAM 1 are needed to exercise the instruction bus aliases. */
+typedef struct {
+	uint32 start, size, offset;
+	std_bool writable;
+} TestRegion;
+
+static const TestRegion *test_region(uint32 address)
+{
+	static const TestRegion regions[] = {
+		{TEST_ROM, PAGE_SIZE, TEST_RAM, FALSE},
+		{TEST_DEVICE, PAGE_SIZE, TEST_RAM, TRUE},
+		{TEST_PARTIAL, PAGE_SIZE / 2U, TEST_RAM, TRUE},
+		{0xfffff000U, PAGE_SIZE, TEST_RAM, TRUE},
+		{TEST_CODE, 2U * PAGE_SIZE, TEST_RAM, TRUE},
+#if CPU_CONFIG_ESP32C3
+		{ESP32C3_SRAM1_CODE - PAGE_SIZE, 2U * PAGE_SIZE, TEST_RAM, TRUE},
+		{ESP32C3_SRAM1_DATA, PAGE_SIZE, TEST_RAM + PAGE_SIZE, TRUE},
+		{ESP32C3_SRAM1_CODE + ESP32C3_SRAM1_SIZE - 2U * PAGE_SIZE, 3U * PAGE_SIZE, DATA, TRUE},
+		{ESP32C3_SRAM1_DATA + ESP32C3_SRAM1_SIZE - 2U * PAGE_SIZE, 2U * PAGE_SIZE, DATA, TRUE},
+#endif
+	};
+	for (uint32 i = 0U; i < sizeof(regions) / sizeof(regions[0]); i++) {
+		if (address - regions[i].start < regions[i].size) {
+			return &regions[i];
+		}
+	}
+	return NULL;
+}
+#endif
+
 static Std_ReturnType range(AthrillAddrType address, uint32 size, uint8 **p)
 {
+#if CPU_CONFIG_XLEN == 32
+	const TestRegion *region = test_region(address);
+	if (region != NULL) {
+		uint32 offset = address - region->start;
+		if (size > region->size - offset) return STD_E_INVALID;
+		if (region->start == TEST_DEVICE) riscv_device_accessed = TRUE;
+		*p = &memory[region->offset + offset];
+		return STD_E_OK;
+	}
+#endif
 	if ((address >= RAM_SIZE) || (size > RAM_SIZE - (uint32)address)) return STD_E_INVALID;
 	*p = &memory[address];
 	return STD_E_OK;
@@ -90,22 +145,40 @@ Std_ReturnType mpu_get_data32(CoreIdType id, AthrillAddrType a, uint32 *v)
 {
 	uint8 *p; (void)id; if (range(a, 4U, &p) != STD_E_OK) return STD_E_INVALID; memcpy(v, p, 4U); return STD_E_OK;
 }
+static Std_ReturnType write_range(AthrillAddrType address, uint32 size, uint8 **p)
+{
+#if CPU_CONFIG_XLEN == 32
+	const TestRegion *region = test_region(address);
+	if (region != NULL && !region->writable) return STD_E_INVALID;
+#endif
+	return range(address, size, p);
+}
 Std_ReturnType mpu_put_data8(CoreIdType id, AthrillAddrType a, uint8 v)
 {
-	uint8 *p; (void)id; if (range(a, 1U, &p) != STD_E_OK) return STD_E_INVALID; *p = v; return STD_E_OK;
+	uint8 *p; (void)id; if (write_range(a, 1U, &p) != STD_E_OK) return STD_E_INVALID; *p = v; return STD_E_OK;
 }
 Std_ReturnType mpu_put_data16(CoreIdType id, AthrillAddrType a, uint16 v)
 {
-	uint8 *p; (void)id; if (range(a, 2U, &p) != STD_E_OK) return STD_E_INVALID; memcpy(p, &v, 2U); return STD_E_OK;
+	uint8 *p; (void)id; if (write_range(a, 2U, &p) != STD_E_OK) return STD_E_INVALID; memcpy(p, &v, 2U); return STD_E_OK;
 }
 Std_ReturnType mpu_put_data32(CoreIdType id, AthrillAddrType a, uint32 v)
 {
-	uint8 *p; (void)id; if (range(a, 4U, &p) != STD_E_OK) return STD_E_INVALID; memcpy(p, &v, 4U); return STD_E_OK;
+	uint8 *p; (void)id; if (write_range(a, 4U, &p) != STD_E_OK) return STD_E_INVALID; memcpy(p, &v, 4U); return STD_E_OK;
 }
 Std_ReturnType mpu_get_memory_window(CoreIdType id, AthrillAddrType a,
 	AthrillAddrType *start, AthrillAddrType *size, uint8 **data, std_bool *writable)
 {
 	(void)id;
+#if CPU_CONFIG_XLEN == 32
+	const TestRegion *region = test_region(a);
+	if (region != NULL && region->start != TEST_DEVICE) {
+		*start = region->start;
+		*size = region->size;
+		*data = &memory[region->offset];
+		*writable = region->writable;
+		return STD_E_OK;
+	}
+#endif
 	if (a >= RAM_SIZE) return STD_E_NOENT;
 	*start = 0U; *size = RAM_SIZE; *data = memory; *writable = TRUE;
 	return STD_E_OK;
@@ -986,6 +1059,256 @@ static void memory_cases(void)
 #endif
 }
 
+#if CPU_CONFIG_XLEN == 32
+static TargetCoreType *start_memory_test(const Plan *p, std_bool enabled)
+{
+	TargetCoreType *core = &virtual_cpu.cores[0].core;
+
+	active_case = p->name;
+	init_core(core, p);
+	riscv_jit_test_set_enabled(enabled);
+	test_clock = 7U;
+	riscv_device_accessed = FALSE;
+	return core;
+}
+
+static void check_memory_step(const char *name, const Result *interp, const Result *jit, uint64 calls)
+{
+	compare_arch(name, interp, jit);
+	if (jit->blocks != 1U || jit->runtime_calls != calls) {
+		fprintf(stderr, "FAIL %s: blocks=%" PRIu64 " runtime calls=%" PRIu64 " expected=%" PRIu64 "\n",
+			name, jit->blocks, jit->runtime_calls, calls);
+		failures++;
+	}
+}
+
+static void memory_twice(const Plan *p, std_bool native)
+{
+	Result interp[2], jit[2];
+
+	for (uint32 enabled = 0U; enabled < 2U; enabled++) {
+		TargetCoreType *core = start_memory_test(p, enabled);
+		Result *out = enabled ? jit : interp;
+		for (uint32 i = 0U; i < 2U; i++) {
+			core->reg.pc = p->pc;
+			core->reg.x[10] = p->x[10];	/* rd may also be rs1 */
+			one_supply(core, p->budget, &out[i]);
+		}
+	}
+	check_memory_step(p->name, &interp[0], &jit[0], 1U);
+	check_memory_step(p->name, &interp[1], &jit[1], native ? 0U : 1U);
+}
+
+static void rv32_memory_cases(void)
+{
+	static const struct {
+		const char *name;
+		uint8 f3, width;
+		std_bool store;
+	} ops[] = {
+		{"lb", 0, 1, FALSE}, {"lbu", 4, 1, FALSE}, {"lh", 1, 2, FALSE},
+		{"lhu", 5, 2, FALSE}, {"lw", 2, 4, FALSE},
+		{"sb", 0, 1, TRUE}, {"sh", 1, 2, TRUE}, {"sw", 2, 4, TRUE},
+	};
+	for (uint32 i = 0U; i < sizeof(ops) / sizeof(ops[0]); i++) {
+		uint32 width = ops[i].width;
+		uint32 f3 = ops[i].f3;
+		std_bool store = ops[i].store;
+		char name[80];
+		const struct {
+			const char *name;
+			uint32 address;
+			std_bool native;
+		} cases[] = {
+			{"aligned", TEST_RAM + 4U, TRUE},
+			{"first", TEST_RAM, TRUE},
+			{"last", TEST_RAM + PAGE_SIZE - width, TRUE},
+			{"cross-page", TEST_RAM + PAGE_SIZE - width + 1U, FALSE},
+			{"misaligned", TEST_RAM + 65U, CPU_CONFIG_MISALIGNED_DATA},
+			{"cross-region", RAM_SIZE - width + 1U, FALSE},
+			{"unmapped", RAM_SIZE + 32U, FALSE},
+			{"partial-region", TEST_PARTIAL, FALSE},
+			{"rom", TEST_ROM, !store},
+			{"device", TEST_DEVICE, FALSE},
+			{"top-page", 0xffffffffU - width + 1U, TRUE},
+		};
+		uint32 insn = store ? s_insn(-4, 11, 10, f3) : i_insn(-4, 10, f3, 6, 0x03U);
+		Plan p = basic(name, insn, 0, 0, 6, PATH_ANY);
+		p.x[11] = 0xfedcba98U;
+		for (uint32 j = 0U; j < sizeof(cases) / sizeof(cases[0]); j++) {
+			if (width == 1U && (j == 3U || j == 4U)) continue;
+			snprintf(name, sizeof(name), "rv32/%s/%s", ops[i].name, cases[j].name);
+			p.x[10] = cases[j].address + 4U;
+			memory_twice(&p, cases[j].native);
+		}
+		p.x[10] = TEST_RAM + 4U;
+		if (!store) {
+			snprintf(name, sizeof(name), "rv32/%s/rd-rs1", ops[i].name);
+			p.insn[0] = i_insn(-4, 10, f3, 10, 0x03U);
+			memory_twice(&p, TRUE);
+			snprintf(name, sizeof(name), "rv32/%s/x0", ops[i].name);
+			p.insn[0] = i_insn(-4, 10, f3, 0, 0x03U);
+			memory_twice(&p, FALSE);
+		} else {
+			snprintf(name, sizeof(name), "rv32/%s/x0", ops[i].name);
+			p.insn[0] = s_insn(-4, 0, 10, f3);
+			memory_twice(&p, TRUE);
+		}
+	}
+}
+
+static void rv32_pmp_cases(void)
+{
+	/* First warm both tables. Then revoke and restore access with CSR writes.
+	 * The privilege case keeps the epoch fixed and returns to M on a trap. */
+	for (uint32 store = 0U; store < 2U; store++) {
+		uint32 insn = store ? s_insn(0, 11, 10, 2) : i_insn(0, 10, 2, 6, 0x03U);
+		Plan p = basic("rv32/pmp/half-page", insn, 0, 0, 6, PATH_ANY);
+		p.count = p.budget = 1U;
+		p.x[10] = TEST_RAM;
+		p.x[11] = 0xdeadbeefU;
+		p.pmpcfg = PMP_L | PMP_A_NAPOT | PMP_R | PMP_W;
+		p.pmpaddr = (TEST_RAM >> 2U) | (PAGE_SIZE / 16U - 1U);
+		memory_twice(&p, FALSE);
+		p.pmpaddr = (RAM_SIZE >> 3U) - 1U;
+		p.pmpcfg = PMP_A_NAPOT | PMP_R | PMP_W | PMP_X;
+		p.privilege = RISCV_PRIV_U;
+		for (uint32 mode = 0U; mode < 2U; mode++) {
+			Result interp[5], jit[5];
+			p.name = mode ? "rv32/pmp/privilege" : "rv32/pmp/revoke-restore";
+			if (mode) {
+				p.privilege = RISCV_PRIV_M;
+				p.pmpcfg = 0U;
+			}
+			for (uint32 enabled = 0U; enabled < 2U; enabled++) {
+				TargetCoreType *core = start_memory_test(&p, enabled);
+				Result *out = enabled ? jit : interp;
+				riscv_write_csr32(core, 0x300U, 1U << 17U);
+				if (core->reg.csr.mstatus & (1U << 17U)) fail_field(p.name, "MPRV");
+				for (uint32 step = 0U; step < 5U; step++) {
+					if (step == 2U) {
+						if (mode) core->reg.privilege = RISCV_PRIV_U;
+						else riscv_write_csr32(core, 0x3a0U, 0U);
+					} else if (step == 3U && !mode) {
+						riscv_write_csr32(core, 0x3a0U, p.pmpcfg);
+						core->reg.privilege = RISCV_PRIV_U;
+					}
+					if (step == 2U || step == 3U) decode_plan(core, &p);
+					core->reg.pc = p.pc;
+					one_supply(core, p.budget, &out[step]);
+				}
+			}
+			for (uint32 step = 0U; step < 5U; step++) {
+				check_memory_step(p.name, &interp[step], &jit[step], step == 1U || step == 4U ? 0U : 1U);
+			}
+			if (jit[2].reg.csr.mcause != (store ? 7U : 5U)) fail_field(p.name, "PMP trap");
+		}
+	}
+}
+#endif
+
+#if CPU_CONFIG_XLEN == 32
+/* The first two stores warm the write entry. Fetch and compile the code it
+ * covers, then overwrite it twice and execute the replacement. */
+static void rv32_code_store(const char *name, uint32 pc, uint32 address, std_bool crossing, std_bool replace)
+{
+	Plan p = basic(name, s_insn(0, 11, 10, 2), 0, 0, 0, PATH_ANY);
+	Result interp[9], jit[9];
+	uint32 old = i_insn(1, 5, 0, 5, 0x13U);
+	uint32 fresh = i_insn(16, 5, 0, 5, 0x13U);
+	uint32 steps = replace ? 9U : 7U;
+	p.x[10] = address;
+	p.x[11] = crossing ? old >> 16U : old;
+	for (uint32 enabled = 0U; enabled < 2U; enabled++) {
+		TargetCoreType *core = start_memory_test(&p, enabled);
+		Result *out = enabled ? jit : interp;
+		uint8 *code;
+		if (mpu_get_pointer(0, pc, &code) != STD_E_OK) abort();
+		memcpy(code, &old, sizeof(old));
+		one_supply(core, p.budget, &out[0]);
+		core->reg.pc = p.pc;
+		one_supply(core, p.budget, &out[1]);
+		core->reg.pc = pc;
+		one_supply(core, 1U, &out[2]);	/* fetch creates a decode page */
+		uint32 next = 3U;
+		if (replace) {
+			uint32 other = pc + 0x01000000U;
+			if (riscv_decode_page_index(pc) != riscv_decode_page_index(other)) abort();
+			if (riscv_decode_slot(core, other) == NULL) abort();
+			core->reg.pc = p.pc;
+			one_supply(core, p.budget, &out[next++]);	/* writable again */
+			core->reg.pc = pc;
+			one_supply(core, 1U, &out[next++]);	/* page comes back */
+		}
+		core->reg.pc = pc;
+		one_supply(core, 1U, &out[next++]);	/* cache the old block */
+		core->reg.x[11] = crossing ? fresh >> 16U : fresh;
+		for (uint32 i = 0U; i < 2U; i++) {
+			core->reg.pc = p.pc;
+			one_supply(core, p.budget, &out[next++]);
+		}
+		core->reg.pc = pc;
+		one_supply(core, 1U, &out[next++]);
+		if (next != steps || core->reg.x[5] != (replace ? 19U : 18U)) fail_field(name, "replacement code");
+	}
+	for (uint32 i = 0U; i < steps; i++) compare_arch(name, &interp[i], &jit[i]);
+	check_memory_step(name, &interp[0], &jit[0], 1U);
+	check_memory_step(name, &interp[1], &jit[1], 0U);
+	if (replace) check_memory_step(name, &interp[3], &jit[3], 1U);
+	check_memory_step(name, &interp[steps - 3U], &jit[steps - 3U], 1U);
+	check_memory_step(name, &interp[steps - 2U], &jit[steps - 2U], 1U);
+}
+
+static void rv32_code_cases(void)
+{
+	rv32_code_store("rv32/code/page", TEST_CODE, TEST_CODE, FALSE, FALSE);
+	rv32_code_store("rv32/code/previous", TEST_CODE + PAGE_SIZE - 2U, TEST_CODE + PAGE_SIZE, TRUE, FALSE);
+	rv32_code_store("rv32/code/replaced", TEST_CODE, TEST_CODE, FALSE, TRUE);
+#if CPU_CONFIG_ESP32C3
+	uint32 code = ESP32C3_SRAM1_CODE;
+	uint32 data = ESP32C3_SRAM1_DATA;
+	uint32 end = code + ESP32C3_SRAM1_SIZE;
+	rv32_code_store("rv32/code/data-alias", code, data, FALSE, FALSE);
+	rv32_code_store("rv32/code/instruction-alias", code, code, FALSE, FALSE);
+	rv32_code_store("rv32/code/alias-first", code - 2U, data, TRUE, FALSE);
+	rv32_code_store("rv32/code/alias-previous", end - PAGE_SIZE - 2U,
+		data + ESP32C3_SRAM1_SIZE - PAGE_SIZE, TRUE, FALSE);
+	rv32_code_store("rv32/code/alias-last", end - 2U, end, TRUE, FALSE);
+	rv32_code_store("rv32/code/alias-last-data", end - PAGE_SIZE, data + ESP32C3_SRAM1_SIZE - PAGE_SIZE,
+		FALSE, FALSE);
+#endif
+}
+
+static void rv32_memory_lifetime(void)
+{
+	Plan p = basic("rv32/memory/lifetime", i_insn(0, 10, 2, 6, 0x03U), 0, 0, 6, PATH_ANY);
+	p.insn[1] = s_insn(4, 11, 10, 2);
+	p.x[10] = TEST_RAM;
+	TargetCoreType *core = start_memory_test(&p, TRUE);
+	Result r;
+
+	for (uint32 step = 0U; step < 4U; step++) {
+		core->reg.pc = p.pc;
+		one_supply(core, p.budget, &r);
+		if (r.runtime_calls != 2U) fail_field(p.name, "cold tables");
+		core->reg.pc = p.pc;
+		one_supply(core, p.budget, &r);
+		if (r.runtime_calls != 0U) fail_field(p.name, "warm tables");
+		if (step == 0U) {
+			cpu_reset(0);
+			core->reg.x[10] = TEST_RAM;
+		} else if (step == 1U) {
+			riscv_core_loaded(core);
+		} else if (step == 2U) {
+			riscv_jit_destroy();
+			riscv_decode_cache_clear(core);
+			riscv_jit_test_set_enabled(TRUE);
+		}
+		decode_plan(core, &p);
+	}
+}
+#endif
+
 static void pmp_cases(void)
 {
 	Plan p;
@@ -1012,6 +1335,38 @@ static void early_end_cases(void)
 
 static uint32 rng_state=RANDOM_SEED;
 static uint32 random32(void){rng_state^=rng_state<<13;rng_state^=rng_state>>17;rng_state^=rng_state<<5;return rng_state;}
+#if CPU_CONFIG_XLEN == 32
+static void rv32_random_memory(void)
+{
+	static const uint8 f3[] = {0, 4, 1, 5, 2, 0, 1, 2};
+	for (uint32 program = 0U; program < 1000U; program++) {
+		char name[80];
+		snprintf(name, sizeof(name), "rv32/random-memory/%u", program);
+		Plan p = basic(name, 0U, 0U, 0U, 0U, PATH_ANY);
+		p.count = p.budget = 8U;
+		/* Keep the program intact so it can run twice. The first page
+		 * contains the program and the other is ordinary data. */
+		for (uint32 i = 0U; i < 8U; i++) {
+			uint32 base = (random32() & 1U) ? TEST_RAM : 0U;
+			uint32 address = base + random32() % PAGE_SIZE;
+			uint32 width = 1U << (f3[i] & 3U);
+			sint32 imm = (sint32)(random32() % 4096U) - 2048;
+			if (address < CODE + 32U && address + width > CODE) address = CODE + 32U;
+			if (!CPU_CONFIG_MISALIGNED_DATA || (program & 1U)) address &= ~(width - 1U);
+			p.x[10U + i] = address - imm;
+			p.insn[i] = i < 5U ? i_insn(imm, 10U + i, f3[i], i + 1U, 0x03U) :
+				s_insn(imm, i - 4U, 10U + i, f3[i]);
+		}
+		Result interp[2], jit[2];
+		SupplyStep steps[] = {{8U, TRUE, CODE}, {8U, TRUE, CODE}};
+		run_supplies(&p, steps, 2U, FALSE, interp);
+		run_supplies(&p, steps, 2U, TRUE, jit);
+		compare_supplies(name, interp, jit, 2U);
+		if (jit[0].blocks != 1U || jit[1].blocks != 1U) fail_field(name, "JIT block proof");
+	}
+}
+#endif
+
 static void random_cases(void)
 {
 	static Result interp[10], jit[10];
@@ -1096,6 +1451,16 @@ int main(void)
 	if (failures == 0U) {
 		link_drop_cases(); memory_cases(); pmp_cases(); code_store_cases(); early_end_cases(); random_cases();
 	}
+#if CPU_CONFIG_XLEN == 32
+	rv32_memory_cases();
+	rv32_pmp_cases();
+	rv32_code_cases();
+	rv32_memory_lifetime();
+	rv32_random_memory();
+#endif
+#if CPU_CONFIG_XLEN == 32
+	printf("RV32 memory differential: 1000 random programs, two runs each\n");
+#endif
 	printf("JIT differential: seed=0x%08x random-programs=1000 supply-calls=10 %s (%u failures)\n",RANDOM_SEED,failures?"FAIL":"PASS",failures);
 	return failures?1:0;
 }

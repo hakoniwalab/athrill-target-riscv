@@ -14,6 +14,7 @@ riscv_state.c TargetCoreType.counter_inhibit sampled anew at instruction start #
 riscv_state.c TargetCoreType.pmp_epoch cache generation
 riscv_state.c TargetCoreType.pmp_table derived from PMP registers
 riscv_state.c TargetCoreType.memory_window host pointer and cached permissions
+riscv_state.c TargetCoreType.jit_memory read and write page tables rebuilt after restore # only rv32 esp32c3 jit
 riscv_state.c TargetCoreType.decode_pages rebuilt from memory
 riscv_state.c TargetCoreType.decode_lo range of decoded pages
 riscv_state.c TargetCoreType.decode_hi range of decoded pages

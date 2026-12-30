@@ -300,6 +300,9 @@ RiscvDecodedInsn *riscv_decode_slot(TargetCoreType *core, uint64 pc)
 			return NULL;
 		}
 		(*slot)->base = base;
+#if defined(ATHRILL_ENABLE_JIT) && CPU_CONFIG_XLEN == 32
+		riscv_jit_page_decoded(core, base);
+#endif
 		if ((core->decode_hi == 0U) || (base < core->decode_lo)) {
 			core->decode_lo = base;
 		}
