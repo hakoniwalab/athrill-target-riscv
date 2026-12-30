@@ -169,6 +169,27 @@ CMake registers the test `firmware-esp32c3-atomvm` when `<build>/firmware` has
 
 A run can be saved and gone on from later: [docs/snapshot.md](docs/snapshot.md).
 
+### Wi-Fi
+
+**This Wi-Fi has no password, by design. Give your program an empty one**, and it joins:
+
+```erlang
+network:start([{sta, [{ssid, <<"myssid">>}, {psk, <<>>}]}])
+```
+
+Keep the empty `psk`: AtomVM v0.6.6 crashes at the start of Wi-Fi if it is missing. If a program still has a password, it does not join, and
+the simulator says so.
+
+With `boards/esp32c3/esp32c3-wifi.dtb` instead of `esp32c3.dtb` the chip has Wi-Fi, and an access point `myssid` is near.
+A small computer behind it gives an address and returns what it gets on port 7 of UDP and TCP. All of that is in the simulation, and each run
+is the same.
+
+`test/esp32c3/wifi.erl` joins, sends data and checks what comes back. The tests `firmware-esp32c3-wifi` and, with
+`ATHRILL_ENABLE_MULTI_INSTANCE=ON`, `snapshot-esp32c3-wifi` need the files above. They also try another name and a
+password, which the program must not get in with. `test/prebuilt` has the program packed.
+
+To reach the host and the Internet instead: [the board's README](https://github.com/hakoniwalab/athrill-device/blob/main/boards/esp32c3/README.md#wi-fi).
+
 ### GPIO, PWM, I2C, ADC and SPI from AtomVM
 
 `test/esp32c3/io` has five Erlang programs that use AtomVM's own `gpio`, `ledc`, `i2c`, `esp_adc` and `spi`
