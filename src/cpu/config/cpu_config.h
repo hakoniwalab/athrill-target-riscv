@@ -7,6 +7,10 @@
 #ifndef CPU_CONFIG_ERBIUM_COMPAT
 #define CPU_CONFIG_ERBIUM_COMPAT 1
 #endif
+#ifndef CPU_CONFIG_ESP32C3
+#define CPU_CONFIG_ESP32C3 0
+#endif
+#define CPU_CONFIG_MISALIGNED_DATA (CPU_CONFIG_ERBIUM_COMPAT || CPU_CONFIG_ESP32C3)
 struct TargetCoreTypeTag;
 void riscv_trace_store(
 	struct TargetCoreTypeTag *core,

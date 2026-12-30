@@ -14,6 +14,12 @@ int riscv_execute_csr32(TargetCoreType *core, const RiscvDecodedInsn *decoded,
 
 void riscv_write_csr32(TargetCoreType *core, uint32 number, RiscvReg value);
 
+#if CPU_CONFIG_ESP32C3
+void riscv_esp32c3_reset(TargetCoreType *core);
+std_bool riscv_esp32c3_csr_access(TargetCoreType *core, uint32 number, RiscvReg *value, std_bool write);
+void riscv_begin_count_rv32(TargetCoreType *core);
+void riscv_count_rv32(TargetCoreType *core, uint64 clocks, uint64 retired);
+#else
 /* A change to mcountinhibit takes effect after the instruction that writes it. */
 static inline void riscv_begin_count_rv32(TargetCoreType *core)
 {
@@ -29,6 +35,7 @@ static inline void riscv_count_rv32(TargetCoreType *core, uint64 clocks, uint64 
 		core->internal_instret += retired;
 	}
 }
+#endif
 #endif
 
 #endif

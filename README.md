@@ -62,6 +62,26 @@ common Athrill options, memory map, and core parameters.
   per-instruction checks; a store into a block's code
   drops it. Results and clocks are the same as one instruction at a time.
 
+## ESP32-C3 CPU
+
+Build with `-DRISCV_XLEN=32 -DRISCV_ESP32C3=ON` to select the ESP32-C3 hart.
+The option defaults to off. In `memory.txt`, map both addresses of each
+internal memory you use. SRAM 1 (384 KiB) starts at `0x3fc80000` and
+`0x40380000`. ROM 1 (128 KiB) starts at `0x3ff00000` and `0x40040000`.
+Each data-bus range needs its own region. The instruction-bus region can
+include ROM 0. The two addresses share the loaded bytes.
+
+Triggers never fire. The performance counter counts only CYCLE and INST.
+Interrupts are absent, so `wfi` waits indefinitely. The CPU GPIO CSRs have
+no pin connections and input reads zero. The emulator accepts accesses
+through the instruction bus that are narrower than a word or lack word
+alignment. The chip requires aligned word accesses there.
+
+The board is `boards/esp32c3` of athrill-device: so far only the UARTs, so
+ESP-IDF programs do not start yet. `test/esp32c3/build.sh
+<build>/firmware/esp32c3-uart-test.elf` builds a small program without the
+ROM and ESP-IDF. After it CMake registers the test `firmware-esp32c3-uart`.
+
 ## Faster: a block JIT
 
 An optional JIT translates each block of the firmware into host code once, with

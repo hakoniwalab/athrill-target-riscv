@@ -6,10 +6,14 @@ static int jump_target(
 	const RiscvDecodedInsn *decoded,
 	RiscvReg target)
 {
+#if CPU_CONFIG_ESP32C3
+	target &= ~1U;
+#else
 	if ((target & 1U) != 0U) {
 		riscv_raise_exception(core, 0U, target);
 		return RISCV_EXEC_TRAP;
 	}
+#endif
 	if (decoded->rd != 0U) {
 		core->reg.x[decoded->rd] = core->reg.pc + decoded->length;
 	}
@@ -42,10 +46,14 @@ static int branch_if(
 		return op_exec_advance(core, decoded);
 	}
 	target = core->reg.pc + decoded->immediate;
+#if CPU_CONFIG_ESP32C3
+	target &= ~1U;
+#else
 	if ((target & 1U) != 0U) {
 		riscv_raise_exception(core, 0U, target);
 		return RISCV_EXEC_TRAP;
 	}
+#endif
 	core->reg.pc = target;
 	return RISCV_EXEC_RETIRED;
 }

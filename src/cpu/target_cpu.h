@@ -4,6 +4,7 @@
 #include "riscv_xlen.h"
 
 #if CPU_CONFIG_XLEN == 32
+#include "cpu_config.h"
 #define ATHRILL_TARGET_ARCH "RV32IMC"
 #else
 #define ATHRILL_TARGET_ARCH "RV64IMFC"
@@ -57,6 +58,11 @@ typedef struct {
     RiscvReg sstatus, sie, stvec, scounteren, sscratch, sepc, scause, stval, sip, satp;
     RiscvReg pmpcfg[4];
     RiscvReg pmpaddr[16];
+#if CPU_CONFIG_ESP32C3
+	RiscvReg tselect, tdata1[8], tdata2[8], tcontrol;
+	RiscvReg mpcer, mpcmr, mpccr;
+	RiscvReg cpu_gpio_oen, cpu_gpio_out;
+#endif
 } RiscvCsrType;
 
 typedef struct {
@@ -123,7 +129,9 @@ typedef struct TargetCoreTypeTag {
     OpDecodedCodeType *decoded_code;
     std_bool access_fault;
     uint64 internal_cycle, internal_instret, pmp_epoch;
-#if CPU_CONFIG_XLEN == 32
+#if CPU_CONFIG_ESP32C3
+	uint32 counter_events, counter_mode;
+#elif CPU_CONFIG_XLEN == 32
     uint32 counter_inhibit;    /* The inhibit mask for the instruction in progress. */
 #endif
     RiscvPmpTable pmp_table;

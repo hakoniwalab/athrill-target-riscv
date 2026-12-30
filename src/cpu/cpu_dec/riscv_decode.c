@@ -274,8 +274,7 @@ std_bool riscv_decode_fill(
 RiscvDecodedInsn *riscv_decode_slot(TargetCoreType *core, uint64 pc)
 {
 	uint64 base = pc & ~((1ULL << RISCV_DECODE_PAGE_SHIFT) - 1U);
-	RiscvDecodePage **slot =
-		&core->decode_pages[(pc >> RISCV_DECODE_PAGE_SHIFT) & (RISCV_DECODE_DIRECTORY_SIZE - 1U)];
+	RiscvDecodePage **slot = &core->decode_pages[riscv_decode_page_index(pc)];
 
 	if ((*slot == NULL) || ((*slot)->base != base)) {
 #ifdef ATHRILL_ENABLE_JIT

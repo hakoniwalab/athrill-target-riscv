@@ -3,6 +3,12 @@
 
 void intc_set_local_interrupt(CoreIdType core_id, uint32 cause, std_bool level)
 {
+#if CPU_CONFIG_ESP32C3
+	/* TRM 1.5.2: the interrupt controller replaces mie and mip. */
+	(void)core_id;
+	(void)cause;
+	(void)level;
+#else
 	TargetCoreType *core;
 	RiscvReg mask;
 
@@ -24,6 +30,7 @@ void intc_set_local_interrupt(CoreIdType core_id, uint32 cause, std_bool level)
 	if ((core->reg.csr.mip & core->reg.csr.mie) != 0U) {
 		core->is_halt = FALSE;
 	}
+#endif
 }
 
 void intc_cpu_trigger_interrupt(CoreIdType core_id, int intno)

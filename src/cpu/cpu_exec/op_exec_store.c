@@ -24,14 +24,14 @@ static inline int store_value(
 		}
 		pointer = op_exec_memory_pointer(core, address, width, TRUE);
 	}
-	if (((address & (width - 1U)) != 0U) && !CPU_CONFIG_ERBIUM_COMPAT) {
+	if (((address & (width - 1U)) != 0U) && !CPU_CONFIG_MISALIGNED_DATA) {
 		return op_exec_memory_fault(core, address, 6U);
 	}
 	if (pointer != NULL) {
 		op_exec_memory_write(pointer, width, value);
 	}
-	else if (((address & (width - 1U)) != 0U) && CPU_CONFIG_ERBIUM_COMPAT) {
-		/* Erbium accepts unaligned accesses one byte at a time. */
+	else if (((address & (width - 1U)) != 0U) && CPU_CONFIG_MISALIGNED_DATA) {
+		/* A misaligned access can span regions (ESP32-C3 TRM 1.4.2). */
 		for (index = 0U; (index < width) && (error == STD_E_OK); index++) {
 			error = bus_put_data8(
 				core->core_id,

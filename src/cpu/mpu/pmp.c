@@ -45,7 +45,7 @@ static void pmp_table_build(TargetCoreType *core)
 }
 
 /*
- * The first active entry (in priority order) that overlaps the access
+ * In standard RISC-V the first active entry that overlaps the access
  * decides; an access that only partly overlaps it fails, also in Machine
  * mode. Without an overlapping entry only Machine mode is allowed.
  * Every change of a PMP CSR advances pmp_epoch, which rebuilds the table.
@@ -57,6 +57,9 @@ std_bool riscv_pmp_check(const TargetCoreType *core, uint64 addr, uint32 size, C
     uint64 end;
     unsigned i;
     uint8 cfg;
+#if CPU_CONFIG_ESP32C3
+	std_bool overlap = FALSE;
+#endif
 
 #if CPU_CONFIG_XLEN == 32
     if (size == 0 || addr > (1ULL << 32) - size) return FALSE;
@@ -69,6 +72,20 @@ std_bool riscv_pmp_check(const TargetCoreType *core, uint64 addr, uint32 size, C
     end = addr + size;
     for (i = 0; i < table->count; i++) {
         if (addr >= table->hi[i] || end <= table->lo[i]) continue;
+#if CPU_CONFIG_ESP32C3
+		/* TRM 1.8.2: any one entry may grant the entire access. */
+		overlap = TRUE;
+		if (addr < table->lo[i] || end > table->hi[i]) {
+			continue;
+		}
+		cfg = table->cfg[i];
+		if ((core->reg.privilege == RISCV_PRIV_M && (cfg & PMP_L) == 0U) ||
+			(access == CpuMemoryAccess_READ && (cfg & PMP_R) != 0U) ||
+			(access == CpuMemoryAccess_WRITE && (cfg & PMP_W) != 0U) ||
+			(access == CpuMemoryAccess_EXEC && (cfg & PMP_X) != 0U)) {
+			return TRUE;
+		}
+#else
         if (addr < table->lo[i] || end > table->hi[i]) return FALSE;
         cfg = table->cfg[i];
         if (core->reg.privilege == RISCV_PRIV_M && (cfg & PMP_L) == 0) return TRUE;
@@ -76,7 +93,13 @@ std_bool riscv_pmp_check(const TargetCoreType *core, uint64 addr, uint32 size, C
         if (access == CpuMemoryAccess_WRITE) return (cfg & PMP_W) != 0;
         if (access == CpuMemoryAccess_EXEC) return (cfg & PMP_X) != 0;
         return FALSE;
+#endif
     }
+#if CPU_CONFIG_ESP32C3
+	if (overlap) {
+		return FALSE;
+	}
+#endif
     return core->reg.privilege == RISCV_PRIV_M;
 }
 
@@ -94,6 +117,10 @@ void riscv_raise_exception(TargetCoreType *core, RiscvReg cause, RiscvReg tval)
     if (old & (1ULL << 3)) old |= 1ULL << 7; else old &= ~(1ULL << 7);
     old &= ~(1ULL << 3);
     core->reg.csr.mstatus = old;
+#if CPU_CONFIG_ESP32C3
+	/* TRM 1.7.5: save MTE and disable triggers in the trap handler. */
+	core->reg.csr.tcontrol = (core->reg.csr.tcontrol & 8U) << 4U;
+#endif
     core->reg.privilege = RISCV_PRIV_M;
     core->reg.pc = core->reg.csr.mtvec & ~3ULL;
 }

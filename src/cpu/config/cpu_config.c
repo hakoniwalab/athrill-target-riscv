@@ -41,6 +41,9 @@ static void reset_core(TargetCoreType *core)
 	core->reg.privilege = RISCV_PRIV_M;
 #if CPU_CONFIG_XLEN == 32
 	core->reg.csr.misa = RISCV_MISA32;
+#if CPU_CONFIG_ESP32C3
+	riscv_esp32c3_reset(core);
+#endif
 #else
 	core->reg.csr.misa = (RiscvReg)((2ULL << 62) | (1ULL << ('I' - 'A')) | (1ULL << ('M' - 'A')) |
 	                     (1ULL << ('C' - 'A')) | (1ULL << ('F' - 'A')));
@@ -110,11 +113,20 @@ static Std_ReturnType fetch(TargetCoreType *core, uint32 *instruction, uint8 *le
 	uint8 *p;
 	uint8 *upper;
 	uint16 lo;
+#if CPU_CONFIG_ESP32C3
+	/* TRM 3.3.1: the instruction bus cannot reach the lower address space. */
+	if (core->reg.pc < 0x40000000U) {
+		riscv_raise_exception(core, 1, core->reg.pc);
+		core->access_fault = TRUE;
+		return STD_E_OK;
+	}
+#else
 	if ((core->reg.pc & 1U) != 0) {
 		riscv_raise_exception(core, 0, core->reg.pc);
 		core->access_fault = TRUE;
 		return STD_E_OK;
 	}
+#endif
 	if (!riscv_pmp_check(core, core->reg.pc, 2, CpuMemoryAccess_EXEC)) {
 		riscv_raise_exception(core, 1, core->reg.pc);
 		core->access_fault = TRUE;
@@ -177,6 +189,10 @@ Std_ReturnType cpu_supply_clock(CoreIdType id)
 	std_bool cacheable;
 	int retired = RISCV_EXEC_TRAP;
 	uint32 interrupt_cause;
+#if CPU_CONFIG_ESP32C3
+	/* TRM 1.4.2: ignore bit 0 before looking up the decoded instruction. */
+	core->reg.pc &= ~1U;
+#endif
 	RiscvReg trace_pc = core->reg.pc;
 	CpuRegisterType trace_registers;
 	uint32 trace_index;

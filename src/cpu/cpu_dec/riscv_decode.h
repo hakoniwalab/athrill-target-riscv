@@ -2,6 +2,9 @@
 #define ATHRILL_RISCV_DECODE_H
 
 #include "op_exec.h"
+#if CPU_CONFIG_ESP32C3
+#include "esp32c3_memory.h"
+#endif
 
 typedef enum {
 	RISCV_IMMEDIATE_NONE,
@@ -90,11 +93,21 @@ std_bool riscv_decode_fill(
 	uint8 length,
 	RiscvDecodedInsn *decoded);
 std_bool riscv_expand_compressed(uint16 instruction, uint32 *expanded);
+
+static inline uint64 riscv_decode_page_index(uint64 pc)
+{
+#if CPU_CONFIG_ESP32C3
+	/* TRM 3.2: separate the flash and RTC windows from internal code. */
+	return ((pc >> 12U) ^ ((pc >> 14U) & 0x800U) ^ ((pc >> 18U) & 0x400U)) & 0xfffU;
+#else
+	return (pc >> RISCV_DECODE_PAGE_SHIFT) & (RISCV_DECODE_DIRECTORY_SIZE - 1U);
+#endif
+}
+
 /* The decode page holding pc, or NULL when there is none yet. */
 static inline RiscvDecodePage *riscv_decode_page(TargetCoreType *core, uint64 pc)
 {
-	RiscvDecodePage *page =
-		core->decode_pages[(pc >> RISCV_DECODE_PAGE_SHIFT) & (RISCV_DECODE_DIRECTORY_SIZE - 1U)];
+	RiscvDecodePage *page = core->decode_pages[riscv_decode_page_index(pc)];
 
 	if ((page == NULL) || (page->base != (pc & ~((1ULL << RISCV_DECODE_PAGE_SHIFT) - 1U)))) {
 		return NULL;
@@ -139,6 +152,12 @@ static inline void riscv_decode_cache_invalidate(
 	uint64 address,
 	uint32 size)
 {
+#if CPU_CONFIG_ESP32C3
+	/* TRM 3.3.2: SRAM 1 stores can change code at the instruction alias. */
+	if (address - ESP32C3_SRAM1_DATA < ESP32C3_SRAM1_SIZE) {
+		address += ESP32C3_SRAM1_CODE - ESP32C3_SRAM1_DATA;
+	}
+#endif
 	uint64 first = (address >= 3U) ? (address - 3U) : 0U;
 
 	if ((riscv_decode_page(core, first) != NULL) ||

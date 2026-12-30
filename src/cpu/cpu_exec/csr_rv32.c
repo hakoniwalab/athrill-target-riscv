@@ -2,6 +2,7 @@
 #include "op_exec.h"
 #include "pmp.h"
 
+#if !CPU_CONFIG_ESP32C3
 #define COUNTER_MASK 5U
 
 static RiscvReg legal_mstatus(RiscvReg value)
@@ -15,6 +16,7 @@ static RiscvReg legal_mstatus(RiscvReg value)
 	}
 	return value;
 }
+#endif
 
 static void write_pmpcfg(TargetCoreType *core, unsigned index, RiscvReg value)
 {
@@ -55,6 +57,7 @@ static void write_pmpaddr(TargetCoreType *core, unsigned index, RiscvReg value)
 	}
 }
 
+#if !CPU_CONFIG_ESP32C3
 static std_bool counter_access(TargetCoreType *core, uint32 number, RiscvReg *value, std_bool write)
 {
 	uint32 index = number & 0x7fU;
@@ -77,7 +80,7 @@ static std_bool counter_access(TargetCoreType *core, uint32 number, RiscvReg *va
 	return TRUE;
 }
 
-static std_bool csr_access(TargetCoreType *core, uint32 number, RiscvReg *value, std_bool write)
+static std_bool standard_access(TargetCoreType *core, uint32 number, RiscvReg *value, std_bool write)
 {
 	RiscvCsrType *csr = &core->reg.csr;
 	RiscvReg *reg;
@@ -94,24 +97,6 @@ static std_bool csr_access(TargetCoreType *core, uint32 number, RiscvReg *value,
 		return counter_access(core, number, value, write);
 	default:
 		break;
-	}
-	if (number >= 0x3a0U && number <= 0x3a3U) {
-		if (write) {
-			write_pmpcfg(core, number - 0x3a0U, *value);
-		}
-		else {
-			*value = csr->pmpcfg[number - 0x3a0U];
-		}
-		return TRUE;
-	}
-	if (number >= 0x3b0U && number <= 0x3bfU) {
-		if (write) {
-			write_pmpaddr(core, number - 0x3b0U, *value);
-		}
-		else {
-			*value = csr->pmpaddr[number - 0x3b0U];
-		}
-		return TRUE;
 	}
 	if ((number >= 0xb03U && number <= 0xb1fU) || (number >= 0xb83U && number <= 0xb9fU) ||
 		(number >= 0x323U && number <= 0x33fU) || (number >= 0x723U && number <= 0x73fU)) {
@@ -185,6 +170,34 @@ static std_bool csr_access(TargetCoreType *core, uint32 number, RiscvReg *value,
 		*value = *reg;
 	}
 	return TRUE;
+}
+#endif
+
+static std_bool csr_access(TargetCoreType *core, uint32 number, RiscvReg *value, std_bool write)
+{
+	if (number >= 0x3a0U && number <= 0x3a3U) {
+		if (write) {
+			write_pmpcfg(core, number - 0x3a0U, *value);
+		}
+		else {
+			*value = core->reg.csr.pmpcfg[number - 0x3a0U];
+		}
+		return TRUE;
+	}
+	if (number >= 0x3b0U && number <= 0x3bfU) {
+		if (write) {
+			write_pmpaddr(core, number - 0x3b0U, *value);
+		}
+		else {
+			*value = core->reg.csr.pmpaddr[number - 0x3b0U];
+		}
+		return TRUE;
+	}
+#if CPU_CONFIG_ESP32C3
+	return riscv_esp32c3_csr_access(core, number, value, write);
+#else
+	return standard_access(core, number, value, write);
+#endif
 }
 
 void riscv_write_csr32(TargetCoreType *core, uint32 number, RiscvReg value)

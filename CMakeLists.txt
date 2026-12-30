@@ -28,6 +28,10 @@ else()
   set(_riscv_erbium_default ON)
 endif()
 option(RISCV_ERBIUM_COMPAT "Model AIFoundry Erbium behaviour (OFF: standard RV64)" ${_riscv_erbium_default})
+option(RISCV_ESP32C3 "Model the ESP32-C3 CPU and internal memory" OFF)
+if(RISCV_ESP32C3 AND NOT RISCV_XLEN STREQUAL "32")
+  message(FATAL_ERROR "RISCV_ESP32C3 requires RV32")
+endif()
 if(RISCV_XLEN STREQUAL "32" AND RISCV_ERBIUM_COMPAT)
   message(FATAL_ERROR "RISCV_ERBIUM_COMPAT requires RV64")
 endif()
@@ -69,6 +73,7 @@ if(RISCV_ERBIUM_COMPAT)
 else()
   add_compile_definitions(CPU_CONFIG_ERBIUM_COMPAT=0)
 endif()
+add_compile_definitions(CPU_CONFIG_ESP32C3=$<BOOL:${RISCV_ESP32C3}>)
 
 add_library(athrill_riscv_config INTERFACE)
 target_compile_definitions(athrill_riscv_config INTERFACE
@@ -108,6 +113,10 @@ if(RISCV_XLEN STREQUAL "32")
   set(RISCV_ISA IMC)
   set(RISCV_TABLE_SUFFIX _rv32)
   set(RISCV_CSR_SOURCES src/cpu/cpu_exec/csr_rv32.c)
+  if(RISCV_ESP32C3)
+    list(APPEND RISCV_CSR_SOURCES src/cpu/cpu_exec/csr_esp32c3.c)
+    set(RISCV_ESP32C3_MEMORY src/cpu/config/esp32c3_memory.c)
+  endif()
 else()
   set(RISCV_ISA IMFC)
   set(RISCV_TABLE_SUFFIX "")
@@ -145,6 +154,7 @@ add_library(athrill_riscv_cpu STATIC
 riscv_target(athrill_riscv_cpu)
 
 set(DEVICE_SOURCES ${ATHRILL_DEVICE_COMMON_SOURCES} ${ATHRILL_DEVICE_THREAD_SOURCES}
+  ${RISCV_ESP32C3_MEMORY}
   src/device/device.c
   src/device/intc/intc.c src/device/target_host.c src/device/device_tree.c
   src/debugger/executor/concrete_executor/dbg_target_cpu.c
@@ -188,7 +198,14 @@ if(BUILD_TESTING)
   target_include_directories(athrill-pmp-test PRIVATE src/cpu src/cpu/config src/cpu/mpu)
   riscv_target(athrill-pmp-test)
   add_test(NAME athrill-pmp COMMAND athrill-pmp-test)
-  if(RISCV_XLEN STREQUAL "32")
+  if(RISCV_ESP32C3)
+    add_executable(athrill-esp32c3-cpu-test test/esp32c3_cpu_test.c
+      ${RISCV_ESP32C3_MEMORY}
+      test/common/host_cpuemu_stub.c test/common/idle_spin_halt_stub.c)
+    riscv_target(athrill-esp32c3-cpu-test)
+    target_link_libraries(athrill-esp32c3-cpu-test PRIVATE athrill_riscv_cpu athrill_mpu athrill_std)
+    add_test(NAME athrill-esp32c3-cpu COMMAND athrill-esp32c3-cpu-test)
+  elseif(RISCV_XLEN STREQUAL "32")
     add_executable(athrill-csr32-test test/csr32_test.c
       test/common/host_cpuemu_stub.c test/common/idle_spin_halt_stub.c
       src/debugger/executor/concrete_executor/dbg_target_cpu.c)
@@ -318,6 +335,16 @@ if(BUILD_TESTING)
   set(_erbium_config "${CMAKE_BINARY_DIR}/erbium-device-config.txt")
   file(WRITE "${_erbium_config}"
     "${_erbium_base_config}DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/erbium/erbium.dtb\n")
+  # Text on the UART of an ESP32-C3, when test/esp32c3/build.sh has made the program.
+  if(RISCV_ESP32C3 AND Python3_FOUND AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-uart-test.elf")
+    file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
+      "DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb\nDEVICE_CPU_FREQ 160\n")
+    add_test(NAME firmware-esp32c3-uart COMMAND Python3::Interpreter "${_runner}"
+      --athrill $<TARGET_FILE:athrill3>
+      --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+      --device-config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
+      --elf "${RISCV_FIRMWARE_DIR}/esp32c3-uart-test.elf" --clocks 3000000)
+  endif()
   if(RISCV_XLEN STREQUAL "64" AND Python3_FOUND AND (RISCV_FIRMWARE_TESTS OR EXISTS "${RISCV_FIRMWARE_DIR}/rv64i-selftest.elf"))
     add_test(NAME athrill-malformed-elf COMMAND Python3::Interpreter
       "${ATHRILL_SOURCE_DIR}/test/malformed_elf_test.py"

@@ -45,14 +45,24 @@ int op_exec_mret(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 		riscv_raise_exception(core, 2U, decoded->instruction);
 		return RISCV_EXEC_TRAP;
 	}
+#if CPU_CONFIG_ESP32C3
+	target &= ~1U;
+#else
 	if ((target & 1U) != 0U) {
 		riscv_raise_exception(core, 0U, target);
 		return RISCV_EXEC_TRAP;
 	}
+#endif
 	core->reg.privilege = (RiscvPrivilege)((status >> 11U) & 3U);
 	status &= ~(1ULL << 3U);
 	status |= ((status >> 7U) & 1U) << 3U;
+#if CPU_CONFIG_ESP32C3
+	/* TRM 1.5.2 and 1.7.5: pop both enables and clear the saved bits. */
+	status &= ~(1U << 7U);
+	core->reg.csr.tcontrol = (core->reg.csr.tcontrol & 0x80U) >> 4U;
+#else
 	status |= 1ULL << 7U;
+#endif
 	status &= ~(3ULL << 11U);
 	core->reg.csr.mstatus = status;
 	core->reg.pc = target;
