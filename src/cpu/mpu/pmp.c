@@ -1,19 +1,5 @@
 #include "pmp.h"
 
-#define PMP_R 0x01U
-#define PMP_W 0x02U
-#define PMP_X 0x04U
-#define PMP_A_MASK 0x18U
-#define PMP_A_TOR 0x08U
-#define PMP_A_NA4 0x10U
-#define PMP_A_NAPOT 0x18U
-#define PMP_L 0x80U
-
-static uint8 pmp_cfg(const TargetCoreType *core, unsigned index)
-{
-    return (uint8)((uint64)core->reg.csr.pmpcfg[index / 8U] >> ((index % 8U) * 8U));
-}
-
 static std_bool pmp_range(const TargetCoreType *core, unsigned i, uint64 *lo, uint64 *hi)
 {
     uint8 cfg = pmp_cfg(core, i);
@@ -72,7 +58,11 @@ std_bool riscv_pmp_check(const TargetCoreType *core, uint64 addr, uint32 size, C
     unsigned i;
     uint8 cfg;
 
+#if CPU_CONFIG_XLEN == 32
+    if (size == 0 || addr > (1ULL << 32) - size) return FALSE;
+#else
     if (size == 0 || addr > 0xffffffffffffffffULL - (size - 1U)) return FALSE;
+#endif
     if (!table->valid || table->epoch != core->pmp_epoch) {
         pmp_table_build(mutable_core);
     }
@@ -93,7 +83,11 @@ std_bool riscv_pmp_check(const TargetCoreType *core, uint64 addr, uint32 size, C
 void riscv_raise_exception(TargetCoreType *core, RiscvReg cause, RiscvReg tval)
 {
     RiscvReg old = core->reg.csr.mstatus;
+#if CPU_CONFIG_XLEN == 32
+    core->reg.csr.mepc = core->reg.pc & ~1U;
+#else
     core->reg.csr.mepc = core->reg.pc;
+#endif
     core->reg.csr.mcause = cause;
     core->reg.csr.mtval = tval;
     old = (old & ~(3ULL << 11)) | ((RiscvReg)core->reg.privilege << 11);
@@ -106,7 +100,7 @@ void riscv_raise_exception(TargetCoreType *core, RiscvReg cause, RiscvReg tval)
 
 void riscv_raise_interrupt(TargetCoreType *core, RiscvReg cause)
 {
-    riscv_raise_exception(core, (RiscvReg)((1ULL << 63) | cause), 0);
+    riscv_raise_exception(core, RISCV_XLEN_MIN | cause, 0);
     if ((core->reg.csr.mtvec & 3U) == 1U)
         core->reg.pc = (core->reg.csr.mtvec & ~3ULL) + 4U * cause;
 }

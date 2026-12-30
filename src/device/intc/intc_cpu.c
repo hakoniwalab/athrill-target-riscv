@@ -1,4 +1,5 @@
 #include "intc.h"
+#include "csr_rv32.h"
 
 void intc_set_local_interrupt(CoreIdType core_id, uint32 cause, std_bool level)
 {
@@ -10,6 +11,11 @@ void intc_set_local_interrupt(CoreIdType core_id, uint32 cause, std_bool level)
 	}
 	core = &virtual_cpu.cores[core_id].core;
 	mask = (RiscvReg)1U << cause;
+#if CPU_CONFIG_XLEN == 32
+	if ((mask & RISCV_MACHINE_INTERRUPTS) == 0U) {
+		return;
+	}
+#endif
 	if (level) {
 		core->reg.csr.mip |= mask;
 	} else {
@@ -36,6 +42,10 @@ std_bool intc_take_interrupt(TargetCoreType *core, uint32 *cause)
 	}
 	if ((pending & (1ULL << 11U)) != 0U) {
 		*cause = 11U;
+#if CPU_CONFIG_XLEN == 32
+	} else if ((pending & (1U << 3U)) != 0U) {
+		*cause = 3U;
+#endif
 	} else if ((pending & (1ULL << 7U)) != 0U) {
 		*cause = 7U;
 	} else {

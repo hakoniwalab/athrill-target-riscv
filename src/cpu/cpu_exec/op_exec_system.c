@@ -1,6 +1,7 @@
 #include "op_exec.h"
 
 #include "cpu_config.h"
+#include "csr_rv32.h"
 #include "pmp.h"
 
 int op_exec_fence(TargetCoreType *core, const RiscvDecodedInsn *decoded)
@@ -60,6 +61,12 @@ int op_exec_mret(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 
 int op_exec_wfi(TargetCoreType *core, const RiscvDecodedInsn *decoded)
 {
+#if CPU_CONFIG_XLEN == 32
+	if (core->reg.privilege == RISCV_PRIV_U && (core->reg.csr.mstatus & RISCV_MSTATUS_TW) != 0U) {
+		riscv_raise_exception(core, 2U, decoded->instruction);
+		return RISCV_EXEC_TRAP;
+	}
+#endif
 	if ((core->reg.csr.mip & core->reg.csr.mie) == 0U) {
 		core->is_halt = TRUE;
 	}
@@ -196,6 +203,8 @@ static int execute_csr(
 	uint32 operation,
 	std_bool immediate)
 {
+	if (CPU_CONFIG_XLEN == 32) return riscv_execute_csr32(core, decoded, operation, immediate);
+
 	uint32 number = decoded->instruction >> 20U;
 	RiscvReg *pointer = csr_pointer(core, number);
 	RiscvReg source;

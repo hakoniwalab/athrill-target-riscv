@@ -3,7 +3,11 @@
 
 #include "riscv_xlen.h"
 
+#if CPU_CONFIG_XLEN == 32
+#define ATHRILL_TARGET_ARCH "RV32IMC"
+#else
 #define ATHRILL_TARGET_ARCH "RV64IMFC"
+#endif
 #define ATHRILL_TARGET_VERSION "0.1.0"
 #define CPU_REG_SP 2U
 #define CPU_REG_LP 1U
@@ -46,6 +50,9 @@ typedef struct RiscvDecodedInsn {
 typedef struct {
     RiscvReg mstatus, misa, mhartid, mtvec, mepc, mcause, mtval, mie, mip, mscratch;
     RiscvReg medeleg, mideleg, mcounteren, menvcfg;
+#if CPU_CONFIG_XLEN == 32
+    RiscvReg mcountinhibit;
+#endif
     uint64 mcycle, minstret;
     RiscvReg sstatus, sie, stvec, scounteren, sscratch, sepc, scause, stval, sip, satp;
     RiscvReg pmpcfg[4];
@@ -116,6 +123,9 @@ typedef struct TargetCoreTypeTag {
     OpDecodedCodeType *decoded_code;
     std_bool access_fault;
     uint64 internal_cycle, internal_instret, pmp_epoch;
+#if CPU_CONFIG_XLEN == 32
+    uint32 counter_inhibit;    /* The inhibit mask for the instruction in progress. */
+#endif
     RiscvPmpTable pmp_table;
     RiscvMemoryWindow memory_window;
     uint64 trace_store_address, trace_store_value;

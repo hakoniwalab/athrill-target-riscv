@@ -107,6 +107,7 @@ riscv_target(athrill_cui)
 if(RISCV_XLEN STREQUAL "32")
   set(RISCV_ISA IMC)
   set(RISCV_TABLE_SUFFIX _rv32)
+  set(RISCV_CSR_SOURCES src/cpu/cpu_exec/csr_rv32.c)
 else()
   set(RISCV_ISA IMFC)
   set(RISCV_TABLE_SUFFIX "")
@@ -133,6 +134,7 @@ set(RISCV_CPU_SOURCES
   src/cpu/cpu_exec/op_exec_store.c
   src/cpu/cpu_exec/op_exec_branch.c
   src/cpu/cpu_exec/op_exec_system.c
+  ${RISCV_CSR_SOURCES}
   ${RISCV_FPU_SOURCES}
   src/cpu/mpu/pmp.c)
 
@@ -186,6 +188,14 @@ if(BUILD_TESTING)
   target_include_directories(athrill-pmp-test PRIVATE src/cpu src/cpu/config src/cpu/mpu)
   riscv_target(athrill-pmp-test)
   add_test(NAME athrill-pmp COMMAND athrill-pmp-test)
+  if(RISCV_XLEN STREQUAL "32")
+    add_executable(athrill-csr32-test test/csr32_test.c
+      test/common/host_cpuemu_stub.c test/common/idle_spin_halt_stub.c
+      src/debugger/executor/concrete_executor/dbg_target_cpu.c)
+    riscv_target(athrill-csr32-test)
+    target_link_libraries(athrill-csr32-test PRIVATE athrill_riscv_cpu)
+    add_test(NAME athrill-csr32 COMMAND athrill-csr32-test)
+  endif()
   if(RISCV_XLEN STREQUAL "64")
   add_executable(athrill-clock-counter-test test/clock_counter_test.c
     ${RISCV_CPU_SOURCES}
@@ -261,6 +271,10 @@ if(BUILD_TESTING)
   # silently registering fewer tests.
   option(RISCV_FIRMWARE_TESTS "Build the firmware and require all firmware tests" OFF)
   find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_FOUND)
+    add_test(NAME compare-sail-trace-parser COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/compare_sail_trace_test.py")
+  endif()
   set(LLVM_OBJDUMP_PATH "" CACHE PATH "Directory containing llvm-objdump and llvm-objcopy")
   if(LLVM_OBJDUMP_PATH AND Python3_FOUND)
     unset(_llvm_objdump CACHE)

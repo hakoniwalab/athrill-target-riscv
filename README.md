@@ -27,6 +27,11 @@ common Athrill options, memory map, and core parameters.
 - **ISA:** RV64IMFC with Zicsr and Zifencei; Machine and User mode
   (`ecall`, `ebreak`, `mret`, `wfi`); 16 PMP entries (OFF, TOR, NA4, NAPOT).
   Supervisor CSRs are stored but Supervisor mode is not used yet.
+- **RV32** (`-DRISCV_XLEN=32`, a build of its own): a plain RV32IMC hart with
+  Zicsr, Zifencei and Zicntr without `time`, Machine and User mode and 16 PMP
+  entries, without FPU, JIT or a board so far. Misaligned loads and stores
+  trap, `mstatus.MPRV` reads 0, and the CSRs are in
+  `src/cpu/cpu_exec/csr_rv32.c`. The RV64 build does not contain this code.
 - **Erbium behaviour** (default, `-DRISCV_ERBIUM_COMPAT=ON`): misaligned scalar
   loads/stores are allowed, cycle/retired-instruction CSRs read 0, and
   `fence.i`, `fdiv.s`, `fsqrt.s` and the 64-bit FP conversions raise the
@@ -126,7 +131,9 @@ riscv-opcodes license. Do not edit the generated files.
 decoder against GNU objdump, whose RISC-V opcode tables are independent of
 riscv-opcodes: sampled 32-bit words of every enabled instruction plus random
 words, and all 16-bit compressed encodings with their expansion. It needs
-the Docker toolchain image.
+the Docker toolchain image, or LLVM's tools with `--llvm-objdump PATH`
+(`--xlen 32` for the RV32 tables). With `-DLLVM_OBJDUMP_PATH=<directory>` it
+is the CTest `decoder-crosscheck-llvm`.
 
 ## Tests
 
@@ -158,6 +165,24 @@ expects the builtin-app list. `-DRISCV_ERBIUM_COMPAT=OFF` builds the
 standard RV64 behaviour (only the standard FP self-test applies).
 
 riscv-tests can be run with `test/run-riscv-tests.sh <athrill3> <riscv-tests/isa>`.
+
+`tools/compare_sail_trace.py` runs a program on Athrill and on the
+[Sail RISC-V model](https://github.com/riscv/sail-riscv) (tried with release
+0.17.1) and compares PC, privilege, registers, stores, traps and CSRs after every
+instruction, up to the store to `tohost`:
+
+```sh
+S=/path/to/sail-riscv
+tools/compare_sail_trace.py --athrill build32/athrill3 --sail $S/bin/sail_riscv_sim \
+  --sail-config $S/share/sail-riscv/config/rv32d_v128_e32.json \
+  --sail-override test/sail/rv32imc.json rv32ui-p-add
+```
+
+`test/sail/rv32imc.json` sets Sail to what the RV32 build implements.
+`tools/random_rv_program.py` writes random I, M and C programs for it (riscv-tests
+environment). They end with a checksum of all registers and memory in `ra` and
+`sp`, which Athrill prints when it ends: a run without a trace, which uses the
+faster execution paths, must print the same values as the traced run.
 
 ## Checkout and build
 
