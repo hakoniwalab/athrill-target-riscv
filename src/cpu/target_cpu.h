@@ -149,6 +149,9 @@ typedef struct TargetCoreTypeTag {
     uint64 decode_lo, decode_hi;
 #if CPU_CONFIG_ESP32C3
 	std_bool warned_trigger, warned_counter;
+	uint64 busy;
+	/* Only needed while finishing a clock write at a slower rate. */
+	uint64 previous_period;
 #endif
 } TargetCoreType;
 

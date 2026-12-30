@@ -381,10 +381,13 @@ if(BUILD_TESTING)
     endforeach()
     riscv_test_program(_batch_elf esp32c3-batch-test.elf)
     riscv_test_program(_reset_elf esp32c3-reset-test.elf)
-    add_test(NAME esp32c3-reset COMMAND Python3::Interpreter -B
-      "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/reset.py" $<TARGET_FILE:athrill3>
-      "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
-      "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt" "${_reset_elf}")
+    riscv_test_program(_clock_elf esp32c3-clock-test.elf)
+    foreach(program reset clock)
+      add_test(NAME esp32c3-${program} COMMAND Python3::Interpreter -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/reset.py" $<TARGET_FILE:athrill3>
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+        "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt" "${_${program}_elf}" ${program})
+    endforeach()
     # Count ticks and supply console input only in the test executable.
     add_executable(athrill-esp32c3-batch-test "${ATHRILL_MAIN_ENTRY_SOURCE}"
       src/device/device_tree.c test/esp32c3/batch_host.c)
@@ -465,6 +468,11 @@ if(BUILD_TESTING)
     set_tests_properties(state-fields state-fields-mutations PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
     if(RISCV_ESP32C3)
       riscv_test_program(_snapshot_elf esp32c3-snapshot.elf)
+      add_test(NAME snapshot-esp32c3-clock COMMAND Python3::Interpreter -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/clock.py" $<TARGET_FILE:athrill3>
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+        "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt" "${_clock_elf}")
+      set_tests_properties(snapshot-esp32c3-clock PROPERTIES TIMEOUT 300)
       add_test(NAME snapshot-esp32c3-reset COMMAND Python3::Interpreter -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/reset.py" $<TARGET_FILE:athrill3>
         "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
@@ -501,6 +509,10 @@ if(BUILD_TESTING)
       set(_machine_memory_b "${_machine_memory_a}")
       riscv_test_program(_machine_elf_a esp32c3-uart-test.elf)
       riscv_test_program(_machine_elf_b esp32c3-interrupt-test.elf)
+      add_test(NAME machines-clock COMMAND Python3::Interpreter -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/machine/run.py" pair
+        $<TARGET_FILE:athrill3> $<TARGET_FILE:athrill-machine-test> "${_machine_config}"
+        "${_machine_memory_a}" "${_clock_elf}" "${_machine_memory_b}" "${_machine_elf_b}")
       add_test(NAME machines-reset COMMAND Python3::Interpreter -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test/machine/run.py" pair
         $<TARGET_FILE:athrill3> $<TARGET_FILE:athrill-machine-test> "${_machine_config}"

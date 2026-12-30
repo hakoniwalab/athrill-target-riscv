@@ -11,13 +11,13 @@ With the ROM and the flash image of the [README](../README.md#running-an-esp-idf
 AtomVM starts, and go on from there as often as you like:
 
 ```sh
-run="--machine -c1 -m test/esp32c3/memory.txt -d device_config.txt -t 80000000 esp32c3-rom.elf"
+run="--machine -c1 -m test/esp32c3/memory.txt -d device_config.txt -t 200000000 esp32c3-rom.elf"
 athrill3 --save 400ms:ready $run
 athrill3 --restore ready $run
 ```
 
-The second run goes on in the middle of the start, even of a line, and prints `hello_world` after about 0.2 s, without the start from the
-mask ROM, which takes about 1.5 s (Apple silicon).
+The second run resumes in the middle of the start, even of a line, and
+prints `hello_world`.
 CTest `snapshot-esp32c3-atomvm-skip-0` and `-1` restore at ten moments, from the mask ROM to AtomVM.
 
 ## Try the SRAM guest
@@ -57,11 +57,20 @@ registers and FCSR. The C3 interrupt matrix has its own part. Loading it
 recomputes the pending interrupt without waking the hart. Athrill saves the
 clock, memory, console and board models.
 
-The ESP32-C3 CPU part is version 2. It adds the initial PC and the pending
+The ESP32-C3 CPU part is version 3. It saves the initial PC and the pending
 CPU and system reset flags. A pending request takes effect after the next
 device tick. Restore rejects conflicting requests and a misaligned or
 invalid start address. `snapshot-esp32c3-reset` compares the next save after
 each of 40 restores, including both pending software resets.
+
+The CPU part also saves the remaining wait (`busy`). A write that speeds
+up the CPU can still be waiting at the previous rate. In that case the
+part includes the old period. The CPU check rejects a halted hart with a
+wait and a wait that reaches the saved old period. The system model reports
+the current rate after the CPU part loads. Restore then checks the wait
+against that rate, or the longer old period for a clock write, before
+running. `snapshot-esp32c3-clock` compares 40 restores, including a save
+during a clock change.
 
 x0 is always zero. Decode pages, memory windows, PMP caches and instruction
 scratch are rebuilt or cleared. Saving clears the memory window and lookup

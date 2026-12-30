@@ -54,6 +54,7 @@ typedef struct TargetDeviceState {
 	std_bool has_plugins;
 	std_bool system_reset_requested;
 	std_bool cpu_reset_requested;
+	uint64 clocks_per_instruction;
 	AthrillEsp32c3Intmtx esp32c3_intc;
 	std_bool intc_mapped;
 	/* MMIO registration can move the region table. */

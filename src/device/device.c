@@ -11,6 +11,7 @@
 #include "cpuemu_ops.h"
 #include "intc.h"
 #include "device.h"
+#include "target_host.h"
 #ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
 #include "athrill_machine_thread.h"
 #endif
@@ -52,7 +53,7 @@ void target_cpu_state(const AthrillStateParts *parts)
 		return;
 	}
 #if CPU_CONFIG_ESP32C3
-	const AthrillStateIo *io = parts->begin(parts->context, "cpu", "", "riscv-esp32c3", 2U);
+	const AthrillStateIo *io = parts->begin(parts->context, "cpu", "", "riscv-esp32c3", 3U);
 #elif CPU_CONFIG_XLEN == 32
 	const AthrillStateIo *io = parts->begin(parts->context, "cpu", "", "riscv-rv32", 1U);
 #else
@@ -107,6 +108,16 @@ void target_device_state(const AthrillStateParts *parts)
 	if (device->runtime != NULL) {
 		athrill_device_state(device->runtime, parts);
 	}
+#if CPU_CONFIG_ESP32C3
+	if (parts->mode == ATHRILL_STATE_LOADED) {
+		const TargetCoreType *core = &virtual_cpu.cores[0].core;
+		if (core->previous_period > riscv_host_time_frequency_hz(NULL) ||
+		    (core->previous_period ? core->previous_period <= device->clocks_per_instruction :
+		     core->busy >= device->clocks_per_instruction)) {
+			parts->refuse(parts->context, "cpu", "", "invalid CPU wait");
+		}
+	}
+#endif
 }
 #endif
 
@@ -124,6 +135,14 @@ void riscv_device_fail(RiscvDeviceState *device)
 }
 
 #if CPU_CONFIG_ESP32C3
+void riscv_set_cpu_clock(void *target, uint64 hz)
+{
+	RiscvDeviceState *device = target;
+	uint64 base = riscv_host_time_frequency_hz(NULL);	/* the devices' time */
+	uint64 period = hz ? (base + hz / 2U) / hz : 0U;
+	device->clocks_per_instruction = period ? period : 1U;
+}
+
 void riscv_request_system_reset(void *target, uint32 reason)
 {
 	RiscvDeviceState *device = target;
@@ -185,6 +204,7 @@ void device_init(CpuType *cpu, DeviceClockType *clock)
 #if CPU_CONFIG_ESP32C3
 	device->system_reset_requested = FALSE;
 	device->cpu_reset_requested = FALSE;
+	device->clocks_per_instruction = 1U;
 	if (!esp32c3_memory_init()) {
 		riscv_device_fail(device);
 		return;

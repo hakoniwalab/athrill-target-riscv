@@ -35,8 +35,8 @@ def main():
             parts = json.loads((path / "snapshot.json").read_text())["machines"][0]["parts"]
             cpu = (path / next(p["file"] for p in parts if p["kind"] == "cpu")).read_bytes()
             expected = bytes((index == 1, index == 0))
-            if (cpu[460:462] != expected or cpu[HALT] != (index >= 2) or
-                    word(cpu, PRIVILEGE) != (0 if index == 0 else 3) or word(cpu, 462) != 0x40380000):
+            if (cpu[476:478] != expected or cpu[HALT] != (index >= 2) or
+                    word(cpu, PRIVILEGE) != (0 if index == 0 else 3) or word(cpu, 478) != 0x40380000):
                 raise AssertionError(f"Unexpected state at {t}us")
         for t, next_time in zip(times, times[1:]):
             output = work / f"restored-{t}"

@@ -100,6 +100,9 @@ void cpu_init(void)
 	}
 	riscv_idle_spin_halt_init();
 	riscv_decode_init();
+#if CPU_CONFIG_ESP32C3
+	state->device.clocks_per_instruction = 1U;
+#endif
 	for (i = 0; i < cpu_config_get_core_id_num(); i++) {
 		virtual_cpu.cores[i].core.core_id = i;
 		cpu_reset(i);
@@ -202,7 +205,23 @@ Std_ReturnType cpu_supply_clock(CoreIdType id)
 	return cpu_supply_clock_for(&virtual_cpu, id);
 }
 
+#if CPU_CONFIG_ESP32C3
+static void start_wait(CpuType *cpu, TargetCoreType *core, uint64 period)
+{
+	/* A clock write ends the batch. Its own wait can outlast the new
+	 * period, so keep the old bound until the wait has drained. */
+	if (!core->is_halt) {
+		core->busy = period - 1U;
+		if (period > cpu->target_state.device.clocks_per_instruction) {
+			core->previous_period = period;
+		}
+	}
+}
+
+static Std_ReturnType supply_instruction(CpuType *cpu, CoreIdType id)
+#else
 Std_ReturnType cpu_supply_clock_for(CpuType *cpu, CoreIdType id)
+#endif
 {
 	TargetCoreType *core = &cpu->cores[id].core;
 	RiscvDecodedInsn *decoded;
@@ -339,6 +358,23 @@ clock_done:
 	return STD_E_OK;
 }
 
+#if CPU_CONFIG_ESP32C3
+Std_ReturnType cpu_supply_clock_for(CpuType *cpu, CoreIdType id)
+{
+	TargetCoreType *core = &cpu->cores[id].core;
+	if (core->busy) {
+		if (--core->busy == 0U) {
+			core->previous_period = 0U;
+		}
+		return STD_E_OK;
+	}
+	uint64 period = cpu->target_state.device.clocks_per_instruction;
+	Std_ReturnType err = supply_instruction(cpu, id);
+	start_wait(cpu, core, period);
+	return err;
+}
+#endif
+
 /* The instruction bytes in memory are still the ones the entry was decoded from. */
 static inline std_bool code_unchanged(const RiscvDecodedInsn *decoded)
 {
@@ -467,10 +503,13 @@ static uint8 build_block(TargetCoreType *core, RiscvDecodePage *page, RiscvDecod
 }
 
 /*
- * Runs the block at the pc if it fits in budget clocks; returns the clocks
- * used (0: none run, the caller goes on one instruction at a time).
+ * Runs the block at the pc if it fits in budget clocks. Returns the number
+ * of instructions run (0: the caller goes on one instruction at a time).
+ * Only the first clock of the last instruction is charged here. The caller
+ * accounts for its remaining wait, even if the block ended early.
  */
-static inline uint64 execute_block(CpuType *cpu, TargetCoreType *core, CoreIdType id, uint64 budget, uint64 *clock)
+static inline __attribute__((always_inline)) uint64 execute_block_body(CpuType *cpu, TargetCoreType *core,
+	CoreIdType id, uint64 budget, uint64 *clock, uint64 period)
 {
 	uint64 pc = core->reg.pc;
 	RiscvDecodePage *page;
@@ -498,7 +537,7 @@ static inline uint64 execute_block(CpuType *cpu, TargetCoreType *core, CoreIdTyp
 		(void)build_block(core, page, entry);
 	}
 	length = entry->block_length;
-	if ((length == 0U) || (length > budget)) {
+	if ((length == 0U) || (1U + (length - 1U) * period > budget)) {
 		return 0U;
 	}
 	/*
@@ -515,7 +554,7 @@ static inline uint64 execute_block(CpuType *cpu, TargetCoreType *core, CoreIdTyp
 			athrill_idle_spin_halt_idle_ready(id)) {
 			goto ended;
 		}
-		(*clock)++;
+		*clock += done ? period : 1U;
 		retired = entry->execute(core, entry);
 		done++;
 		if (core->reg.pc == entry->pc && cpu->halt.spin_halt) {
@@ -541,7 +580,7 @@ static inline uint64 execute_block(CpuType *cpu, TargetCoreType *core, CoreIdTyp
 		cpu->cores[id].elaps += done;
 		return done;
 	}
-	(*clock)++;
+	*clock += done ? period : 1U;
 	retired = entry->execute(core, entry);
 	done++;
 	if (core->reg.pc == entry->pc && cpu->halt.spin_halt) {
@@ -568,6 +607,19 @@ ended:
 	cpu->cores[id].elaps += done;
 	return done;
 }
+
+static inline uint64 execute_block(CpuType *cpu, TargetCoreType *core, CoreIdType id, uint64 budget, uint64 *clock)
+{
+	return execute_block_body(cpu, core, id, budget, clock, 1U);
+}
+
+#if CPU_CONFIG_ESP32C3
+static uint64 execute_slow_block(CpuType *cpu, TargetCoreType *core, CoreIdType id,
+	uint64 budget, uint64 *clock, uint64 period)
+{
+	return execute_block_body(cpu, core, id, budget, clock, period);
+}
+#endif
 
 #ifdef ATHRILL_ENABLE_JIT
 /*
@@ -1588,6 +1640,54 @@ Std_ReturnType cpu_supply_clocks(CoreIdType core_id, uint64 max_clocks, uint64 *
 	return cpu_supply_clocks_for(&virtual_cpu, core_id, max_clocks, clock, executed);
 }
 
+#if CPU_CONFIG_ESP32C3
+static Std_ReturnType supply_slow_batch(CpuType *cpu, CoreIdType id, uint64 budget,
+	uint64 *clock, uint64 *executed, uint64 period)
+{
+	TargetCoreType *core = &cpu->cores[id].core;
+	uint64 used = 0U;
+	Std_ReturnType err = STD_E_OK;
+
+	while (used < budget && batch_can_continue(cpu, core)) {
+		if (core->busy) {
+			uint64 wait = core->busy < budget - used ? core->busy : budget - used;
+			core->busy -= wait;
+			*clock += wait;
+			used += wait;
+			if (core->busy) {
+				break;
+			}
+			core->previous_period = 0U;
+			if (used == budget) {
+				break;
+			}
+		}
+		uint64 done = 0U;
+		std_bool general = cpu->target_state.trace_enabled ||
+			(cpu->halt.idle_pc != 0U && core->reg.pc == cpu->halt.idle_pc &&
+			 athrill_idle_spin_halt_idle_ready(id));
+		if (!general) {
+			done = execute_slow_block(cpu, core, id, budget - used, clock, period);
+		}
+		if (done) {
+			used += 1U + (done - 1U) * period;
+		} else {
+			(*clock)++;
+			used++;
+			if (general || !execute_cached(cpu, core, id)) {
+				err = supply_instruction(cpu, id);
+			}
+		}
+		start_wait(cpu, core, period);
+		if (err != STD_E_OK) {
+			break;
+		}
+	}
+	*executed = used;
+	return err;
+}
+#endif
+
 Std_ReturnType cpu_supply_clocks_for(CpuType *cpu, CoreIdType core_id, uint64 max_clocks,
 	uint64 *clock, uint64 *executed)
 {
@@ -1596,6 +1696,14 @@ Std_ReturnType cpu_supply_clocks_for(CpuType *cpu, CoreIdType core_id, uint64 ma
 	uint64 n = 0U;
 	uint64 done;
 
+#if CPU_CONFIG_ESP32C3
+	uint64 period = cpu->target_state.device.clocks_per_instruction;
+	/* The device ends the batch on a rate change. The only wait at
+	 * period one is the tail of an instruction at the previous rate. */
+	if (period != 1U || core->busy) {
+		return supply_slow_batch(cpu, core_id, max_clocks, clock, executed, period);
+	}
+#endif
 	while (n < max_clocks) {
 		if (!batch_can_continue(cpu, core)) {
 			break;
@@ -1604,7 +1712,11 @@ Std_ReturnType cpu_supply_clocks_for(CpuType *cpu, CoreIdType core_id, uint64 ma
 			athrill_idle_spin_halt_idle_ready(core_id)) {
 			(*clock)++;
 			n++;
+#if CPU_CONFIG_ESP32C3
+			err = supply_instruction(cpu, core_id);
+#else
 			err = cpu_supply_clock_for(cpu, core_id);
+#endif
 			if (err != STD_E_OK) {
 				break;
 			}
@@ -1630,7 +1742,11 @@ Std_ReturnType cpu_supply_clocks_for(CpuType *cpu, CoreIdType core_id, uint64 ma
 		if (!cpu->target_state.trace_enabled && execute_cached(cpu, core, core_id)) {
 			continue;
 		}
+#if CPU_CONFIG_ESP32C3
+		err = supply_instruction(cpu, core_id);
+#else
 		err = cpu_supply_clock_for(cpu, core_id);
+#endif
 		if (err != STD_E_OK) {
 			break;
 		}

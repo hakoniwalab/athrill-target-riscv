@@ -77,6 +77,9 @@ static const AthrillDeviceTargetOps target_ops = {
 #if CPU_CONFIG_ESP32C3
 	.request_system_reset = riscv_request_system_reset,
 	.request_cpu_reset = riscv_request_cpu_reset,
+#if ATHRILL_DEVICE_ABI_MINOR >= 39
+	.set_cpu_clock = riscv_set_cpu_clock,
+#endif
 #endif
 };
 
