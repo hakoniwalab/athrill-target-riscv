@@ -440,6 +440,24 @@ if(BUILD_TESTING)
         --device-config "${CMAKE_BINARY_DIR}/esp32c3-atomvm-config.txt"
         --elf "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" --clocks 200000000
         --expect "AtomVM finished with return value: ok")
+      # Programs for GPIO, PWM, I2C, ADC and SPI on the same AtomVM. pin_log prints when a pin changes.
+      add_library(esp32c3_pin_log MODULE test/esp32c3/io/pin_log.c)
+      target_compile_definitions(esp32c3_pin_log PRIVATE ATHRILL_DEVICE_STANDALONE_TYPES)
+      target_include_directories(esp32c3_pin_log PRIVATE "${ATHRILL_DEVICE_DIR}/include")
+      set(_skips 0)
+      if(ATHRILL_DEVICE_ENABLE_TICK_SKIP)
+        list(APPEND _skips 1)
+      endif()
+      foreach(program gpio_blink pwm_fade i2c_talk adc_read spi_talk)
+        foreach(skip IN LISTS _skips)
+          add_test(NAME esp32c3-atomvm-${program}-skip-${skip} COMMAND Python3::Interpreter -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/io/atomvm.py" $<TARGET_FILE:athrill3>
+            "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+            "${CMAKE_CURRENT_SOURCE_DIR}/test/prebuilt/esp32c3-io-log.dtb" $<TARGET_FILE:esp32c3_pin_log>
+            "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin" "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf"
+            "${CMAKE_CURRENT_SOURCE_DIR}/test/prebuilt/${program}.avm" ${skip})
+        endforeach()
+      endforeach()
     endif()
   endif()
   if(ATHRILL_ENABLE_MULTI_INSTANCE AND Python3_FOUND)
@@ -528,6 +546,15 @@ if(BUILD_TESTING)
           "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/run.py" $<TARGET_FILE:athrill3>
           "${_snapshot_elf}" "${_snapshot_dtb}" ${skip})
         set_tests_properties(snapshot-esp32c3-skip-${skip} PROPERTIES RUN_SERIAL TRUE TIMEOUT 300)
+      endforeach()
+      # Two machines whose GPIO, LEDC, I2C, SPI, DMA and ADC are all busy at the saves
+      riscv_test_program(_io_elf esp32c3-io-test.elf)
+      riscv_test_program(_io_dtb esp32c3-io.dtb)
+      foreach(skip 0 1)
+        add_test(NAME snapshot-esp32c3-io-skip-${skip} COMMAND Python3::Interpreter -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/io.py" $<TARGET_FILE:athrill3>
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${_io_dtb}" "${_io_elf}" ${skip})
+        set_tests_properties(snapshot-esp32c3-io-skip-${skip} PROPERTIES TIMEOUT 300)
       endforeach()
     endif()
     # The files of firmware-esp32c3-atomvm

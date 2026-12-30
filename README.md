@@ -169,6 +169,62 @@ CMake registers the test `firmware-esp32c3-atomvm` when `<build>/firmware` has
 
 A run can be saved and gone on from later: [docs/snapshot.md](docs/snapshot.md).
 
+### GPIO, PWM, I2C, ADC and SPI from AtomVM
+
+`test/esp32c3/io` has five Erlang programs that use AtomVM's own `gpio`, `ledc`, `i2c`, `esp_adc` and `spi`
+modules. They run on the same unchanged AtomVM. `test/prebuilt` has them packed (`.avm`), with their board.
+
+| Program | What it does | It prints |
+| --- | --- | --- |
+| `gpio_blink` | blinks a lamp on GPIO 5 and one on GPIO 2, waits for a button on GPIO 9 | `{pressed,9,low}` |
+| `pwm_fade` | 1 kHz on GPIO 5, a duty of 1/4 that fades to 3/4 in 100 ms | `{duty,768}` |
+| `i2c_talk` | asks a magnetometer (IST8310) for its number, writes and reads an EEPROM (24LC64) | `{who_am_i,{ok,<<16>>}}` |
+| `adc_read` | reads 0.55, 0.825, 1.65 and 3.3 V on GPIO 0 to 3, each with another attenuation | `{0,db_0,{ok,{2750,546}}}` |
+| `spi_talk` | writes and reads a 32 KiB FRAM with DMA, reads an A/D converter (MCP3204) | `{same,true,203}` |
+
+Start with the files of the last section. The program goes to the same place in the flash:
+
+```sh
+dd if=test/prebuilt/gpio_blink.avm of=flash.bin bs=65536 seek=33 conv=notrunc
+
+cat > device_config.txt <<EOF
+DEVICE_CONFIG_DEVICE_TREE test/prebuilt/esp32c3-io.dtb
+DEVICE_CONFIG_FLASH_main flash.bin
+DEVICE_CPU_FREQ 160
+DEBUG_FUNC_ENABLE_SKIP_CLOCK 1
+DEVICE_CONFIG_BUTTON_EVENTS {BUTTONS}
+EOF
+
+export BUTTONS=1500:boot:down,1600:boot:up
+athrill3 -c1 -m test/esp32c3/memory.txt -d device_config.txt -t320000000 esp32c3-rom.elf
+```
+
+```text
+Starting application...
+{button,high}
+{pressed,9,low}
+{pressed,9,high}
+done
+```
+
+`BUTTONS` says when the button is pressed and released, in milliseconds. `-t320000000` is two seconds.
+
+The board is [`board.dts`](test/esp32c3/io/board.dts): the ESP32-C3 of athrill-device with a few parts more. For other
+parts copy it, and compile it with `cpp` and `dtc` as `test/prebuilt/build.sh` does. For a program of your own you
+need `erlc`, from Erlang/OTP 27 or later:
+
+```sh
+erlc +r27 my_program.erl
+tools/avm_pack.py my_program.avm my_program.beam
+```
+
+- GPIO 4 to 7 belong to JTAG after a reset, on the chip as here. Call `gpio:init/1` before you use them as GPIO.
+- I2C and SPI chips are children of `i2c0` and `spi2` in the board. The pin numbers in the program do not choose them.
+- AtomVM numbers the chip select lines of SPI by the names of the devices, in alphabetical order.
+
+With the ROM and the image in `<build>/firmware` CMake registers `esp32c3-atomvm-<program>-skip-0`, and `-skip-1` with
+tick skipping. The tests also check the times of the pins, which `pin_log.c` prints.
+
 ### Test programs
 
 `test/esp32c3/build.sh` builds small programs without the ROM and ESP-IDF:
