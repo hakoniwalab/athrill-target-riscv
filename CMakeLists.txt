@@ -504,6 +504,21 @@ if(BUILD_TESTING)
       add_test(NAME esp32c3-reset-host COMMAND athrill-esp32c3-reset-test
         "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
         "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt" "${_reset_elf}")
+      # What is typed reaches UART0 and comes back. A line longer than the UART's memory, all at once, too.
+      riscv_test_program(_echo_elf esp32c3-echo-test.elf)
+      string(REPEAT "0123456789" 30 _line)
+      foreach(skip 0 1)
+        set(_echo "${CMAKE_BINARY_DIR}/esp32c3-echo-skip-${skip}")
+        file(READ "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt" _echo_config)
+        file(WRITE "${_echo}.txt" "${_echo_config}DEBUG_FUNC_ENABLE_SKIP_CLOCK ${skip}\n"
+          "DEVICE_CONFIG_DEVICE_TICK_SKIP ${skip}\n")
+        file(WRITE "${_echo}.test"
+          "machine c3 -c1 -m \"${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt\" -d \"${_echo}.txt\" \"${_echo_elf}\"\n"
+          "limit 2s\nwait \"echo ready\\n\"\nsend \"hello\\n\"\nwait \"HELLO 005\\n\"\n"
+          "send \"${_line}\\nend\\n\"\nwait \"${_line} 300\\nEND 003\\n\"\n")
+        add_test(NAME esp32c3-echo-skip-${skip} COMMAND athrill3 --test "${_echo}.test")
+        set_tests_properties(esp32c3-echo-skip-${skip} PROPERTIES TIMEOUT 60)
+      endforeach()
       riscv_test_program(_snapshot_dtb esp32c3-snapshot.dtb)
       foreach(skip 0 1)
         add_test(NAME snapshot-esp32c3-skip-${skip} COMMAND Python3::Interpreter -B

@@ -45,7 +45,7 @@ def inspect(path, hits):
     controller = next(p for p in parts if p["kind"] == "interrupt-controller")
     assert (controller["type"], controller["version"]) == ("espressif,esp32c3-intmtx", 1)
     uart = next(p for p in parts if p["type"] == "espressif,esp32c3-uart")
-    # ena, raw and 19 registers precede tx_count in UART version 1.
+    # ena, raw and 19 registers precede tx_count in UART version 2.
     if word((path / uart["file"]).read_bytes(), 21 * 4):
         hits.add("UART queue")
     # The SRAM blocks file has a size and a u64 offset before each 4 KiB block.
