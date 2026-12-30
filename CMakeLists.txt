@@ -351,6 +351,18 @@ if(BUILD_TESTING)
           --elf "${RISCV_FIRMWARE_DIR}/esp32c3-${_program}-test.elf" --clocks 6000000)
       endif()
     endforeach()
+    # The chip's own ROM and an official image of AtomVM, which the user gets: README.md.
+    if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin")
+      file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-atomvm-config.txt"
+        "DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb\nDEVICE_CPU_FREQ 160\n"
+        "DEBUG_FUNC_ENABLE_SKIP_CLOCK 1\nDEVICE_CONFIG_FLASH_main ${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin\n")
+      add_test(NAME firmware-esp32c3-atomvm COMMAND Python3::Interpreter "${_runner}"
+        --athrill $<TARGET_FILE:athrill3>
+        --memory "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt"
+        --device-config "${CMAKE_BINARY_DIR}/esp32c3-atomvm-config.txt"
+        --elf "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" --clocks 200000000
+        --expect "AtomVM finished with return value: ok")
+    endif()
   endif()
   if(RISCV_XLEN STREQUAL "64" AND Python3_FOUND AND (RISCV_FIRMWARE_TESTS OR EXISTS "${RISCV_FIRMWARE_DIR}/rv64i-selftest.elf"))
     add_test(NAME athrill-malformed-elf COMMAND Python3::Interpreter
