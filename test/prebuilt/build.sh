@@ -37,6 +37,7 @@ esp32c3 esp32c3-interrupt-test interrupt_test.c
 esp32c3 esp32c3-batch-test batch_test.c
 esp32c3 esp32c3-reset-test reset_test.c
 esp32c3 esp32c3-clock-test clock_test.c
+esp32c3 esp32c3-poll-test poll_test.c
 esp32c3 esp32c3-echo-test echo_test.c
 esp32c3 esp32c3-io-test io_test.c
 esp32c3 esp32c3-snapshot ../snapshot/guest.S

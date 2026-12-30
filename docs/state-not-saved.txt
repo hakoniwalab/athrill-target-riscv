@@ -31,6 +31,9 @@ device.c TargetCpuStateType.trace_enabled active tracing refuses a save
 device.c TargetCpuStateType.trace_sequence active tracing refuses a save
 device.c TargetCpuStateType.final_registered host exit handler
 device.c TargetCpuStateType.jit host code; a restored machine begins without blocks
+device.c RiscvDeviceState.poll_watch FALSE between batches
+device.c RiscvDeviceState.poll_stop FALSE between batches
+device.c RiscvDeviceState.live_read scratch of one instruction
 device.c RiscvDeviceState.failed a failed machine refuses a save
 device.c RiscvDeviceState.exdev_initialized external devices run only in the process machine
 device.c RiscvDeviceState.serial_escape debugger input

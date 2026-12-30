@@ -74,18 +74,18 @@ def run(command, until, retry=False):
 
 def emulators(args, work):
     """name -> function (flash image, clocks, text at the end) -> command"""
-    def athrill(jit):
+    def athrill(jit, poll=0):
         def command(flash, clocks, until):
-            config = work / f"{flash.stem}-{jit}.txt"
+            config = work / f"{flash.stem}-{jit}{poll}.txt"
             config.write_text(f"DEVICE_CONFIG_DEVICE_TREE {args.board}\nDEVICE_CONFIG_FLASH_main {flash}\nDEVICE_CPU_FREQ 160\n"
-                              f"DEBUG_FUNC_ENABLE_SKIP_CLOCK 1\nDEVICE_CONFIG_RISCV_JIT {jit}\n")
+                              f"DEBUG_FUNC_ENABLE_SKIP_CLOCK 1\nDEVICE_CONFIG_RISCV_JIT {jit}\nDEVICE_CONFIG_POLL_FAST_FORWARD {poll}\n")
             return [args.athrill, "-c1", "-m", HERE.parents[1] / "test/esp32c3/memory.txt", "-d", config, f"-t{clocks}", rom]
         return command
     rom = work / "rom.elf"
     subprocess.run([sys.executable, HERE.parents[1] / "tools/esp32c3_rom.py", args.rom, rom], check=True, stdout=subprocess.DEVNULL)
     settings = work / "esp-emu.json"
     settings.write_text('{"autoupdate": false}\n')  # the same version in every round
-    found = {"Athrill, JIT": athrill(1), "Athrill, interpreter": athrill(0)}
+    found = {"Athrill, JIT and fast-forward": athrill(1, 1), "Athrill, JIT": athrill(1), "Athrill, interpreter": athrill(0)}
     if args.esp_emu:
         found["esp-emulator"] = lambda flash, clocks, until: [
             args.esp_emu, "--config", settings, "--chip", "esp32c3", "--rom", args.rom, "--firmware", flash, "--console", "uart0",
@@ -121,7 +121,7 @@ def table(title, unit, rows, names, digits):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--athrill", type=Path, required=True, help="athrill3, built with the JIT")
+    parser.add_argument("--athrill", type=Path, required=True, help="athrill3, built with the JIT and the fast-forward of polling loops")
     parser.add_argument("--board", type=Path, required=True, help="esp32c3.dtb of athrill-device")
     parser.add_argument("--rom", type=Path, required=True, help="esp32c3_rev3_rom.elf")
     parser.add_argument("--atomvm", type=Path, help="flash image with AtomVM and hello_world")
@@ -154,6 +154,9 @@ def main():
                         clocks *= 2
                         result = run(who[name](image, clocks, "DONE"), "DONE", clocks < 1 << 34)
                     seconds, text = result or run(who[name](image, 9000000 + answers[key][0], "DONE"), "DONE")
+                    for setting, sign in (("fast-forward", "POLL FAST FORWARD loops"), ("JIT", "JIT blocks run=")):
+                        if name.startswith("Athrill") and (setting in name) != (sign in text):
+                            sys.exit(f"{name}: athrill3 was built without it")
                     found = re.search(r"clocks (\w{8}) result (\w{8})", text)
                     answer = int(found[1], 16), found[2]
                     if answers.setdefault(key, answer) != answer:
@@ -175,7 +178,8 @@ def main():
                                 for how in (median, min)] for name in names]))
     print(f"{host()}, {datetime.date.today()}, {args.rounds} rounds, load average {before[0]:.1f} before and {after[0]:.1f} after")
     root = HERE.parents[1]
-    print("Athrill: " + ", ".join(f"{d.name} {git(d)}" for d in (root, args.board.parents[2])), *args.version, sep="; ")
+    core = re.search(r"^athrill (\w{7})", (root / "versions.txt").read_text(), re.M)[1]
+    print(f"Athrill: athrill {core} (versions.txt), " + ", ".join(f"{d.name} {git(d)}" for d in (root, args.board.parents[2])), *args.version, sep="; ")
     print("Clocks timed: " + ", ".join(lengths))
     table("ns per instruction", "CPU time per instruction", rows, names, 2)
     if args.atomvm:

@@ -56,6 +56,10 @@ reads run at the current clock and the model calls `end_batch` when the next ins
 needs to see an effect of the read. Configuring any plugin makes every model register
 read end the batch on that machine, as on the other targets.
 
+A build for the ESP32-C3 with `-DATHRILL_ENABLE_POLL_FAST_FORWARD=ON` offers `DEVICE_CONFIG_POLL_FAST_FORWARD 1`:
+[loops that poll a register](https://github.com/toppers/athrill/blob/master/docs/poll-fast-forward.md) of UART0 or
+UART1 are counted at once, with and without the JIT and at every CPU clock. The results do not change. Any plugin turns it off, because then each read ends the batch.
+
 `DEVICE_CONFIG_ERBIUM_TIMER_FREQ` is no longer read: the frequency is part of the board description.
 
 The Hakoniwa sensor device (PX4's `hako_sensor_device` driver) is the node `hakoniwa,sensor-registers` of

@@ -256,6 +256,7 @@ test/esp32c3/build.sh <build>/firmware/esp32c3-interrupt-test.elf interrupt_test
 test/esp32c3/build.sh <build>/firmware/esp32c3-batch-test.elf batch_test.c
 test/esp32c3/build.sh <build>/firmware/esp32c3-reset-test.elf reset_test.c
 test/esp32c3/build.sh <build>/firmware/esp32c3-clock-test.elf clock_test.c
+test/esp32c3/build.sh <build>/firmware/esp32c3-poll-test.elf poll_test.c
 ```
 
 The tests `firmware-esp32c3-uart`, `firmware-esp32c3-interrupt` and `esp32c3-batch` take
@@ -265,6 +266,9 @@ state and end clock with one instruction per batch and counts device ticks.
 limits of 1, 7 and 1024 clocks. `esp32c3-clock` uses the same settings to
 check the CPU rate against SYSTIMER and `mpccr`, including interrupt and
 reset handling.
+With `-DATHRILL_ENABLE_POLL_FAST_FORWARD=ON` there is also `esp32c3-poll`: many kinds of waiting loops, at three CPU
+clocks, give the same results with and without `DEVICE_CONFIG_POLL_FAST_FORWARD 1`
+([configuration](docs/configuration.md)).
 
 ## Faster: a block JIT
 

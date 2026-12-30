@@ -55,6 +55,9 @@ static Std_ReturnType mmio_get(MpuAddressRegionType *region, AthrillAddrType add
 #else
 	riscv_device_accessed = TRUE;
 #endif
+#ifdef ATHRILL_ENABLE_POLL_FAST_FORWARD
+	virtual_cpu.target_state.device.live_read = TRUE;
+#endif
 	if (!adapter->active || adapter->ops->read(adapter->instance, address, size, value) != 0) {
 		return STD_E_INVALID;
 	}
@@ -391,4 +394,21 @@ void riscv_host_end_batch(void *context)
 {
 	RiscvDeviceState *device = context;
 	device->accessed = TRUE;
+#ifdef ATHRILL_ENABLE_POLL_FAST_FORWARD
+	device->poll_stop = FALSE;
+#endif
 }
+
+#ifdef ATHRILL_ENABLE_POLL_FAST_FORWARD
+/* The model says it within its read. */
+void riscv_host_stable_read(void *context)
+{
+	RiscvDeviceState *device = context;
+
+	device->live_read = FALSE;
+	if (device->poll_watch && !device->accessed) {
+		device->accessed = TRUE;
+		device->poll_stop = TRUE;
+	}
+}
+#endif

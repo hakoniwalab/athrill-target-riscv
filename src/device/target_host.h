@@ -29,5 +29,8 @@ Std_ReturnType riscv_host_config_string(const char *key, char **value);
 sint32 riscv_host_value(void *context, const char *key, const char **value);
 sint32 riscv_host_console_write(void *context, uint32 channel, uint8 data);
 void riscv_host_end_batch(void *context);
+#ifdef ATHRILL_ENABLE_POLL_FAST_FORWARD
+void riscv_host_stable_read(void *context);
+#endif
 
 #endif
