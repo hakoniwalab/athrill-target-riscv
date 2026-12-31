@@ -429,13 +429,13 @@ Then build and test with:
 
 ```sh
 cmake -S athrill-target-riscv -B build/riscv \
-  -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-cmake --build build/riscv --parallel
+  -DCMAKE_BUILD_TYPE=Release -DRISCV_DEVICE_TESTS=OFF
+cmake --build build/riscv --parallel 4
 ctest --test-dir build/riscv --output-on-failure
 ```
 
 Use `-DATHRILL_SOURCE_DIR=/path/to/athrill` for a non-sibling core checkout.
-`-DRISCV_DEVICE_TESTS=OFF` leaves out athrill-device's own tests.
+Leave out `-DRISCV_DEVICE_TESTS=OFF` to build and run athrill-device's own tests too: more than 4000.
 
 This builds the RV64 target. For the ESP32-C3 add `-DRISCV_XLEN=32 -DRISCV_ESP32C3=ON`;
 step 1 of [bench/esp32c3](bench/esp32c3/README.md) has all commands of the fastest build.
