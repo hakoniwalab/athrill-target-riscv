@@ -57,6 +57,7 @@ typedef struct TargetDeviceState {
 	uint32 numeric_host_value_count;
 	char plugin_mappings[MAX_PLUGINS][MAX_PLUGIN_MAPPING];
 #if CPU_CONFIG_ESP32C3
+	struct RiscvBluetooth *bluetooth;
 	std_bool has_plugins;
 	std_bool system_reset_requested;
 	std_bool cpu_reset_requested;

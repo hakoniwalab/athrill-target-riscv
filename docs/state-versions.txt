@@ -20,3 +20,4 @@ cpu/riscv-esp32c3 3 CpuRegisterType.x CpuRegisterType.pc CpuRegisterType.privile
 interrupt-controller/espressif,esp32c3-intmtx 1 AthrillEsp32c3Intmtx.src AthrillEsp32c3Intmtx.map AthrillEsp32c3Intmtx.ena # only esp32c3
 	AthrillEsp32c3Intmtx.edge AthrillEsp32c3Intmtx.clear AthrillEsp32c3Intmtx.seen AthrillEsp32c3Intmtx.pri # only esp32c3
 	AthrillEsp32c3Intmtx.thresh AthrillEsp32c3Intmtx.gate AthrillEsp32c3Intmtx.date # only esp32c3
+bluetooth/esp32c3-bluetooth 1 # only esp32c3

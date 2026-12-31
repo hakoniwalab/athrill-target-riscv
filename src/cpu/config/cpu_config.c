@@ -11,6 +11,10 @@
 #include "pmp.h"
 #include "intc.h"
 #include "device_access.h"
+#if CPU_CONFIG_ESP32C3
+#include "esp32c3_bluetooth.h"
+#include "mpu_ops.h"
+#endif
 #include "athrill_idle_spin_halt.h"
 #include <stddef.h>
 #include <string.h>
@@ -210,6 +214,79 @@ Std_ReturnType cpu_supply_clock(CoreIdType id)
 }
 
 #if CPU_CONFIG_ESP32C3
+static int jump_to_rom(TargetCoreType *core, const RiscvDecodedInsn *decoded)
+{
+	core->reg.pc = decoded->immediate;
+	return RISCV_EXEC_RETIRED;
+}
+
+/* Compare only plain memory, even if the signature crosses a region boundary. */
+static std_bool matches_code(CoreIdType id, const BluetoothEntry *entry)
+{
+	uint32 offset = 0U;
+
+	while (offset < entry->size) {
+		AthrillAddrType start, size, address = entry->pc + offset;
+		uint8 *bytes;
+		std_bool writable;
+
+		if (mpu_get_memory_window(id, address, &start, &size, &bytes, &writable) != STD_E_OK) {
+			return FALSE;
+		}
+		uint32 count = size - (address - start);
+		if (count > entry->size - offset) {
+			count = entry->size - offset;
+		}
+		if (memcmp(bytes + (address - start), entry->bytes + offset, count) != 0) {
+			return FALSE;
+		}
+		offset += count;
+	}
+	return TRUE;
+}
+
+static const BluetoothEntry *bluetooth_entry(const RiscvBluetooth *bt, TargetCoreType *core)
+{
+	for (uint32 i = 0U; i < bt->count; i++) {
+		const BluetoothEntry *entry = &bt->entries[i];
+
+		if (entry->pc == core->reg.pc) {
+			return entry;
+		}
+	}
+	return NULL;
+}
+
+/* Keep the real instruction length and raw bits. Both matches and misses
+ * depend on the prefix, so changing even its last byte forces a new decode. */
+static std_bool decode_instruction(TargetCoreType *core, const RiscvBluetooth *bt,
+	uint32 insn, uint8 length, RiscvDecodedInsn *decoded)
+{
+	const BluetoothEntry *target = bt != NULL ? bluetooth_entry(bt, core) : NULL;
+	uint32 expanded = insn;
+	std_bool redirect = target != NULL && matches_code(core->core_id, target);
+
+	if (redirect) {
+		/* jal x0 ends the block. Its own executor makes the JIT call C. */
+		expanded = 0x0000006fU;
+	}
+	else if (length == 2U && !riscv_expand_compressed((uint16)insn, &expanded)) {
+		return FALSE;
+	}
+	if (!riscv_decode_fill(core->reg.pc, expanded, length, decoded)) {
+		return FALSE;
+	}
+	if (target != NULL && target->size > length) {
+		decoded->span = target->size;
+		core->has_signatures = TRUE;
+	}
+	if (redirect) {
+		decoded->execute = jump_to_rom;
+		decoded->immediate = target->address;
+	}
+	return TRUE;
+}
+
 static void start_wait(CpuType *cpu, TargetCoreType *core, uint64 period)
 {
 	/* A clock write ends the batch. Its own wait can outlast the new
@@ -280,11 +357,17 @@ Std_ReturnType cpu_supply_clock_for(CpuType *cpu, CoreIdType id)
 	} else if (!core->is_halt && fetch(core, &insn, &length, &cacheable) == STD_E_OK
 		&& !core->access_fault) {
 		uint8 *code = NULL;
+#if !CPU_CONFIG_ESP32C3
 		uint32 expanded = insn;
+#endif
 		decoded = riscv_decode_slot(core, core->reg.pc);
 		if ((decoded != NULL) &&
+#if CPU_CONFIG_ESP32C3
+		    decode_instruction(core, cpu->target_state.device.bluetooth, insn, length, decoded) &&
+#else
 		    (length == 4U || riscv_expand_compressed((uint16)insn, &expanded)) &&
 		    riscv_decode_fill(core->reg.pc, expanded, length, decoded) &&
+#endif
 		    bus_get_pointer(core->core_id, core->reg.pc, &code) == STD_E_OK) {
 			decoded->code = code;
 			decoded->raw = insn;

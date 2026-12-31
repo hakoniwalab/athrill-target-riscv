@@ -39,6 +39,13 @@ esp32c3 esp32c3-reset-test reset_test.c
 esp32c3 esp32c3-clock-test clock_test.c
 esp32c3 esp32c3-poll-test poll_test.c
 esp32c3 esp32c3-echo-test echo_test.c
+esp32c3 esp32c3-bluetooth-test bluetooth_test.c
+BLUETOOTH_FLAGS=-DRESTART esp32c3 esp32c3-bluetooth-restart bluetooth_test.c
+BLUETOOTH_FLAGS=-DADVERTISE esp32c3 esp32c3-bluetooth-advertise bluetooth_test.c
+BLUETOOTH_FLAGS=-DSCAN esp32c3 esp32c3-bluetooth-scan bluetooth_test.c
+BLUETOOTH_FLAGS=-DREMAP esp32c3 esp32c3-bluetooth-remap bluetooth_test.c
+board esp32c3-bluetooth "$root/esp32c3/bluetooth-board.dts"
+board esp32c3-bluetooth-bus "$root/esp32c3/bluetooth-bus.dts"
 esp32c3 esp32c3-io-test io_test.c
 esp32c3 esp32c3-snapshot ../snapshot/guest.S
 $dtc -I dts -O dtb -o "$output/esp32c3-snapshot.dtb" "$root/snapshot/board.dts"

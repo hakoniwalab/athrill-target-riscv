@@ -2,6 +2,6 @@
 #   sljit is needed only for the JIT.
 #   libyaml is needed only for tools/hako.py and on Windows.
 athrill 386a1735209bee7abf239ea5c8bb480611774d31
-athrill-device 377ec5551d47aa7fa215d393f4c28a45e0f1a7a3
+athrill-device efb0826e65882866eb38fe8b71b3258fdf72ac22
 sljit 23d64b71b8f5fa51d774a01459770f7e1b68d371
 libyaml 1ebd83d894d4fc476a23977e85a2164c28aadf6b

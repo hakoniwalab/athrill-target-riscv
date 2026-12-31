@@ -30,6 +30,8 @@
 #if CPU_CONFIG_ESP32C3
 #include "esp32c3_intc.h"
 #include "esp32c3_memory.h"
+#include "esp32c3_bluetooth.h"
+#include "mpu_ops.h"
 #endif
 #ifdef EXDEV_ENABLE
 #include "athrill_device.h"
@@ -98,6 +100,13 @@ void target_cpu_state(const AthrillStateParts *parts)
 		athrill_esp32c3_intmtx_fields(&device->esp32c3_intc, io);
 		parts->end(parts->context);
 	}
+	if (device->bluetooth != NULL) {
+		io = parts->begin(parts->context, "bluetooth", "", "esp32c3-bluetooth", 1U);
+		if (io != NULL) {
+			io->disk(io->context, BLUETOOTH_ELF, device->bluetooth->path);
+			parts->end(parts->context);
+		}
+	}
 #endif
 }
 
@@ -164,9 +173,28 @@ void riscv_request_cpu_reset(void *target, uint32 reason)
 	}
 }
 
+/* A restart loses the host task. Stop the radio, then let the controller
+ * clear the task handle and callbacks on its way to idle. */
+static std_bool esp32c3_bluetooth_restart(void)
+{
+	uint32 status;
+
+	if (mpu_get_data32(0, BLUETOOTH_VHCI, &status) != STD_E_OK || status > 2U) {
+		return FALSE;
+	}
+	while (status != 0U) {
+		if (mpu_put_data32(0, BLUETOOTH_VHCI, --status) != STD_E_OK) {
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
 /* A request can arrive inside a decoded block or a model tick. Both have
- * returned here, so it is safe to free the pages and reset the board. */
-static void apply_reset(RiscvDeviceState *device, DeviceClockType *clock)
+ * returned here, so it is safe to free the pages and reset the board.
+ * Kept out of device_supply_clock(), which runs at every batch: inlined, its
+ * registers would be saved there each time. */
+static __attribute__((noinline)) void apply_reset(RiscvDeviceState *device, DeviceClockType *clock)
 {
 	std_bool system = device->system_reset_requested;
 	device->system_reset_requested = FALSE;
@@ -177,6 +205,10 @@ static void apply_reset(RiscvDeviceState *device, DeviceClockType *clock)
 			riscv_device_fail(device);
 			return;
 		}
+	}
+	else if (device->bluetooth != NULL && !esp32c3_bluetooth_restart()) {
+		riscv_device_fail(device);
+		return;
 	}
 	cpu_reset(0);
 	TargetCoreType *core = &virtual_cpu.cores[0].core;

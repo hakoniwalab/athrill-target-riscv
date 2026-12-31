@@ -20,6 +20,7 @@ riscv_state.c TargetCoreType.pmp_write_page cached write permission # only rv32 
 riscv_state.c TargetCoreType.memory_window host pointer and cached permissions
 riscv_state.c TargetCoreType.jit_memory read and write page tables rebuilt after restore # only rv32 esp32c3 jit
 riscv_state.c TargetCoreType.decode_pages rebuilt from memory
+riscv_state.c TargetCoreType.has_signatures found again when the entry is decoded # only esp32c3
 riscv_state.c TargetCoreType.decode_lo range of decoded pages
 riscv_state.c TargetCoreType.decode_hi range of decoded pages
 riscv_state.c TargetCoreType.trace_store_address instruction trace scratch
@@ -46,6 +47,7 @@ device.c RiscvDeviceState.numeric_host_values host configuration
 device.c RiscvDeviceState.numeric_host_value_count host configuration
 device.c RiscvDeviceState.plugin_mappings host configuration
 device.c RiscvDeviceState.has_plugins derived from the machine's plugin configuration # only esp32c3
+device.c RiscvDeviceState.bluetooth configuration from the ELF, checked on restore # only esp32c3
 device.c RiscvDeviceState.clocks_per_instruction reported by the system model after restore # only esp32c3
 device.c RiscvDeviceState.plic absent on C3 and refuses a save when mapped
 device.c RiscvDeviceState.esp32c3_intc separate interrupt-controller part # only esp32c3

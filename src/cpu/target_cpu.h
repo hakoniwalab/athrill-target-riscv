@@ -34,6 +34,9 @@ typedef struct RiscvDecodedInsn {
     uint64 pmp_epoch;
     RiscvPrivilege privilege;
     uint8 rd, rs1, rs2, rs3, length, aux, valid;
+#if CPU_CONFIG_ESP32C3
+    uint8 span;	/* bytes the decode depends on, including a Bluetooth signature */
+#endif
     /*
      * The straight-line block that starts here (cpu_config.c): its length in
      * instructions (0: none yet) and the page generation it was built in.
@@ -172,6 +175,9 @@ typedef struct TargetCoreTypeTag {
     uint8 trace_store_size, trace_store_valid;
     /* Decoded instructions, one page per 4 KiB of code (riscv_decode.h). */
     struct RiscvDecodePage *decode_pages[RISCV_DECODE_DIRECTORY_SIZE];
+#if CPU_CONFIG_ESP32C3
+    std_bool has_signatures;	/* a decoded entry depends on more bytes than its own */
+#endif
     /*
      * The addresses that have held decode pages since the last clear:
      * [decode_lo, decode_hi), only growing (0, 0: none). A store outside

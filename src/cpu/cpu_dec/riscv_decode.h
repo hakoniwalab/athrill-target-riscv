@@ -137,6 +137,13 @@ void riscv_decode_cache_invalidate_pages(
 	uint32 size);
 
 #if CPU_CONFIG_ESP32C3
+/* The longest dependency is a complete Bluetooth signature. */
+#define RISCV_DECODE_MAX_SPAN 16U
+static inline uint64 riscv_decode_first(uint64 address)
+{
+	return address >= RISCV_DECODE_MAX_SPAN ? address - (RISCV_DECODE_MAX_SPAN - 1U) : 0U;
+}
+
 /*
  * Whoever changes code bytes or their mapping must signal it in one of
  * two ways: riscv_decode_cache_invalidate() for one store, or this function
@@ -161,8 +168,10 @@ static inline void riscv_decode_cache_invalidate(
 	if (address - ESP32C3_SRAM1_DATA < ESP32C3_SRAM1_SIZE) {
 		address += ESP32C3_SRAM1_CODE - ESP32C3_SRAM1_DATA;
 	}
-#endif
+	uint64 first = riscv_decode_first(address);
+#else
 	uint64 first = (address >= 3U) ? (address - 3U) : 0U;
+#endif
 
 	if ((riscv_decode_page(core, first) != NULL) ||
 		(riscv_decode_page(core, address + size - 1U) != NULL)) {
