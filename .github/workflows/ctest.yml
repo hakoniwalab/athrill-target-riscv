@@ -91,3 +91,5 @@ jobs:
             echo "::error::failed:$failed"
             exit 1
           fi
+      - name: The build tool's tests
+        run: $(command -v python3 || command -v python) athrill-target-riscv/tools/test_hako.py

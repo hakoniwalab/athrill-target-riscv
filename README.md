@@ -440,6 +440,23 @@ Leave out `-DRISCV_DEVICE_TESTS=OFF` to build and run athrill-device's own tests
 This builds the RV64 target. For the ESP32-C3 add `-DRISCV_XLEN=32 -DRISCV_ESP32C3=ON`;
 step 1 of [bench/esp32c3](bench/esp32c3/README.md) has all commands of the fastest build.
 
+`tools/hako.py` drives CMake from Python. It builds the ESP32-C3 with the JIT and the fast-forward of polling loops.
+`build` builds only `athrill3`, `smoke` checks the UART test program, `test` builds and runs the CTest suite, and
+`install` installs `athrill3-esp32c3`. It takes [sljit](https://github.com/zherczeg/sljit) and
+[libyaml](https://github.com/yaml/libyaml) from checkouts next to this one. On Windows it builds with Zig and Ninja,
+without the JIT.
+
+```sh
+python3 tools/hako.py doctor
+python3 tools/hako.py build
+python3 tools/hako.py smoke
+python3 tools/hako.py test
+python3 tools/hako.py --install-dir ../install install
+```
+
+For RV64 (Erbium) copy `hakoniwa-build.yaml`, set `chip: rv64` and another `dir` in it, and name it with `--config`.
+That installs `athrill3-rv64`.
+
 On Windows the compiler is [Zig](https://ziglang.org), with Ninja, a checkout of libyaml
 and the toolchain file of athrill-device: [the CI](.github/workflows/ctest.yml) has the
 commands. Not on Windows: `ATHRILL_ENABLE_JIT` (not tried) and GDB.

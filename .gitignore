@@ -73,3 +73,6 @@ examples/zephyr/work/
 
 # Python
 __pycache__/
+
+# tools/hako.py
+/.hako/
