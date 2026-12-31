@@ -270,6 +270,9 @@ std_bool riscv_decode_fill(
 	decoded->pc = pc;
 	decoded->instruction = instruction;
 	decoded->length = length;
+#if CPU_CONFIG_ESP32C3
+	decoded->span = length;
+#endif
 	decoded->rd = (uint8)((instruction >> 7U) & 31U);
 	decoded->rs1 = (uint8)((instruction >> 15U) & 31U);
 	decoded->rs2 = (uint8)((instruction >> 20U) & 31U);
@@ -354,13 +357,22 @@ void riscv_decode_cache_invalidate_pages(
 	else {
 		first = 0U;
 	}
+#if CPU_CONFIG_ESP32C3
+	if (core->has_signatures) {
+		first = riscv_decode_first(address);
+	}
+#endif
 	for (position = first & ~1ULL; position <= last; position += 2U) {
 		page = riscv_decode_page(core, position);
 		if (page == NULL) {
 			continue;
 		}
 		entry = riscv_decode_page_entry(page, position);
+#if CPU_CONFIG_ESP32C3
+		if (entry->valid && entry->pc <= last && (uint64)entry->pc + entry->span > address) {
+#else
 		if (entry->valid && (entry->pc <= last) && (entry->pc + entry->length > address)) {
+#endif
 			entry->valid = 0U;
 			page->generation++;
 			note_code_changed(core, page);
@@ -374,8 +386,8 @@ void riscv_decode_cache_invalidate_pages(
 #if CPU_CONFIG_ESP32C3
 static std_bool invalidate_range(TargetCoreType *core, uint64 start, uint64 end)
 {
-	/* A 4-byte instruction can reach into the range from the previous page. */
-	uint64 first = (start >= 3U) ? start - 3U : 0U;
+	/* A signature can reach into the range from the previous page. */
+	uint64 first = riscv_decode_first(start);
 	uint64 first_page = first >> RISCV_DECODE_PAGE_SHIFT;
 	uint64 last_page = (end - 1U) >> RISCV_DECODE_PAGE_SHIFT;
 	uint64 count = last_page - first_page + 1U;
@@ -399,7 +411,7 @@ static std_bool invalidate_range(TargetCoreType *core, uint64 start, uint64 end)
 		for (j = 0U; j < RISCV_DECODE_PAGE_ENTRIES; j++) {
 			RiscvDecodedInsn *entry = &page->entries[j];
 
-			if (entry->valid && entry->pc < end && (uint64)entry->pc + entry->length > start) {
+			if (entry->valid && entry->pc < end && (uint64)entry->pc + entry->span > start) {
 				entry->valid = 0U;
 				dropped = TRUE;
 			}

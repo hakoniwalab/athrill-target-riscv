@@ -13,6 +13,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 cc=${CC:-riscv64-unknown-elf-gcc}
 ld=${LD:-riscv64-unknown-elf-ld}
 flags="-march=rv32imc_zicsr_zifencei -mabi=ilp32 -mno-relax -O2 -ffreestanding -fno-builtin -Wall -Wextra"
+if [ "${2:-}" = bluetooth_test.c ]; then
+	flags="$flags ${BLUETOOTH_FLAGS:-}"
+fi
 if [ "${2:-}" = reset_test.c ]; then
 	flags="$flags -DRESET_TEST"
 fi

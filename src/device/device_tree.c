@@ -29,6 +29,9 @@
 #include "std_errno.h"
 #include "target_host.h"
 #include "mpu.h"
+#if CPU_CONFIG_ESP32C3
+#include "esp32c3_bluetooth.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -167,6 +170,11 @@ std_bool riscv_device_tree_build(void)
 #endif
 	device->numeric_host_value_count = 0U;
 	if (riscv_host_config_string("DEVICE_CONFIG_DEVICE_TREE", &path) != STD_E_OK) {
+#if CPU_CONFIG_ESP32C3
+		if (!esp32c3_bluetooth_init(device)) {
+			riscv_device_fail(device);
+		}
+#endif
 		return FALSE;
 	}
 	/*
@@ -207,11 +215,23 @@ std_bool riscv_device_tree_build(void)
 	options.maximum_dtb_size = 16U * 1024U * 1024U;
 	options.host_values = host_values;
 	options.host_value_count = collect_host_values(device, host_values);
+#if CPU_CONFIG_ESP32C3 && defined(ATHRILL_ENABLE_MULTI_INSTANCE)
+	AthrillMachineDeviceBus bus = athrill_machine_device_bus(device->machine);
+	options.bus.ops = bus.ops;
+	options.bus.bus = bus.bus;
+	options.bus.machine = bus.machine;
+#endif
 	if (athrill_device_build(&options, &target_ops, device, &device->runtime) != 0) {
 		printf("ERROR: DEVICE_CONFIG_DEVICE_TREE build failed\n");
 		riscv_device_fail(device);
 		return FALSE;
 	}
+#if CPU_CONFIG_ESP32C3
+	if (!esp32c3_bluetooth_init(device)) {
+		riscv_device_fail(device);
+		return FALSE;
+	}
+#endif
 #ifdef ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE
 	if (!athrill_machine_is_process(device->machine)) {
 		return TRUE;
@@ -296,6 +316,8 @@ void target_machine_destroy(void)
 #endif
 	riscv_decode_cache_clear(&virtual_cpu.cores[0].core);
 #if CPU_CONFIG_ESP32C3
+	free(virtual_cpu.target_state.device.bluetooth);
+	virtual_cpu.target_state.device.bluetooth = NULL;
 	esp32c3_release_memory();
 #endif
 }

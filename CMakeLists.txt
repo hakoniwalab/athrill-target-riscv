@@ -179,9 +179,10 @@ riscv_target(athrill_riscv_cpu)
 
 if(RISCV_ESP32C3)
   set(RISCV_ESP32C3_INTC src/device/intc/esp32c3_intc.c)
+  set(RISCV_ESP32C3_BLUETOOTH src/device/esp32c3_bluetooth.c)
 endif()
 set(DEVICE_SOURCES ${ATHRILL_DEVICE_COMMON_SOURCES} ${ATHRILL_DEVICE_THREAD_SOURCES}
-  ${RISCV_ESP32C3_MEMORY} ${RISCV_ESP32C3_INTC}
+  ${RISCV_ESP32C3_MEMORY} ${RISCV_ESP32C3_INTC} ${RISCV_ESP32C3_BLUETOOTH}
   src/device/device.c
   src/device/intc/intc.c src/device/target_host.c src/device/device_tree.c
   src/debugger/executor/concrete_executor/dbg_target_cpu.c
@@ -392,6 +393,26 @@ if(BUILD_TESTING)
   if(RISCV_ESP32C3 AND Python3_FOUND)
     file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
       "DEVICE_CONFIG_DEVICE_TREE ${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb\nDEVICE_CPU_FREQ 160\n")
+    set(bluetooth_modes)
+    if(ATHRILL_ENABLE_JIT)
+      list(APPEND bluetooth_modes jit)
+    endif()
+    if(ATHRILL_ENABLE_POLL_FAST_FORWARD)
+      list(APPEND bluetooth_modes poll)
+    endif()
+    if(ATHRILL_ENABLE_MULTI_INSTANCE)
+      list(APPEND bluetooth_modes snapshot)
+      if(TARGET athrill_device_bus)
+        add_test(NAME esp32c3-bluetooth-bus COMMAND Python3::Interpreter -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/bluetooth_bus.py"
+          $<TARGET_FILE:athrill3> $<TARGET_FILE:athrill_device_bus> ${bluetooth_modes})
+        set_tests_properties(esp32c3-bluetooth-bus PROPERTIES TIMEOUT 120)
+      endif()
+    endif()
+    add_test(NAME esp32c3-bluetooth COMMAND Python3::Interpreter -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/bluetooth.py" $<TARGET_FILE:athrill3>
+      "${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb" ${bluetooth_modes})
+    set_tests_properties(esp32c3-bluetooth PROPERTIES TIMEOUT 300)
     # A test of a Python script, and once more with the JIT
     function(esp32c3_script name timeout)
       add_test(NAME ${name} COMMAND Python3::Interpreter -B ${ARGN})

@@ -28,6 +28,12 @@ CTest `snapshot-esp32c3-atomvm-skip-0` and `-1` restore at ten moments, from the
 `snapshot-esp32c3-wifi` restores at 15 moments of a program that joins a Wi-Fi network and sends data. That works while the other end is in the
 simulation. With a cable of the host, `DEVICE_CONFIG_WIFI_TCP_PORT`, a restore ends the connection, and the chip joins again by itself.
 
+## Bluetooth LE
+
+The `bluetooth` part records the size and hash of the ELF for the companion ROM when configured. Restore needs the same ELF and rebuilds the redirects at startup. The board saves the callbacks, task handle and packets in progress.
+
+CTest `esp32c3-bluetooth` restores during both directions of a packet exchange. `esp32c3-bluetooth-bus` saves both machines after transmission and before delivery of an advertisement.
+
 ## Two machines with their I/O running
 
 `test/esp32c3/io_test.c` keeps GPIO, LEDC, I2C, SPI, DMA and ADC busy at the same time, driven by interrupts and
