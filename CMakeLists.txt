@@ -74,6 +74,9 @@ set(_riscv_build_testing ${BUILD_TESTING})
 if(NOT RISCV_DEVICE_TESTS)
   set(BUILD_TESTING OFF)
 endif()
+if(_riscv_build_testing AND RISCV_ESP32C3 AND ATHRILL_ENABLE_MULTI_INSTANCE AND NOT DEFINED ATHRILL_DEVICE_BUILD_BUS)
+  set(ATHRILL_DEVICE_BUILD_BUS ON)	# esp32c3-bluetooth-bus
+endif()
 add_subdirectory("${ATHRILL_DEVICE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/athrill-device")
 set(BUILD_TESTING ${_riscv_build_testing})
 unset(_riscv_build_testing)
@@ -407,6 +410,8 @@ if(BUILD_TESTING)
           "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/bluetooth_bus.py"
           $<TARGET_FILE:athrill3> $<TARGET_FILE:athrill_device_bus> ${bluetooth_modes})
         set_tests_properties(esp32c3-bluetooth-bus PROPERTIES TIMEOUT 120)
+      else()
+        message(WARNING "esp32c3-bluetooth-bus is NOT registered: configure with -DATHRILL_DEVICE_BUILD_BUS=ON")
       endif()
     endif()
     add_test(NAME esp32c3-bluetooth COMMAND Python3::Interpreter -B
