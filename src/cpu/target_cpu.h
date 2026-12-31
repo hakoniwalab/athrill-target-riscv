@@ -9,7 +9,7 @@
 #else
 #define ATHRILL_TARGET_ARCH "RV64IMFC"
 #endif
-#define ATHRILL_TARGET_VERSION "0.1.0"
+#define ATHRILL_TARGET_VERSION "0.3.0"
 #define CPU_REG_SP 2U
 #define CPU_REG_LP 1U
 

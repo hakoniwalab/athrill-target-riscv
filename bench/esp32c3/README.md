@@ -12,6 +12,8 @@ What it measures is how fast an emulator calculates on your computer. It says no
 | `chain` | 128 instructions in a row, each needs the result of the one before |
 | `calls` | sorts a list through a function pointer, multiplies small matrices, a state machine on text, CRC-16 |
 
+The [README](../../README.md#speed-of-the-esp32-c3) has our result, measured with v0.3.0.
+
 ## Repeat it
 
 You need git, CMake 3.16, a C and C++ compiler, pkg-config, libyaml, clang with RISC-V, lld, Python 3.10, and Rust for
@@ -80,8 +82,14 @@ If clang or lld has another name on your computer, add `--cc "<clang> --target=r
 - The emulators run in turn, five rounds after one that does not count. The tables show the median and, in
   parentheses, the least.
 - All emulators must print the same clocks and the same result, or the script stops.
+- One more process stays busy during the measurement. esp-emulator sleeps between its steps to keep the pace of the
+  chip. Without a busy neighbour the computer lowers its clock then, and esp-emulator would look up to four times slower
+  than it is. The other emulators take the same time with it and without.
 - It refuses to start while the load average is above 2.
 - The three columns of Athrill are the same program with other settings: `DEVICE_CONFIG_RISCV_JIT` and
   `DEVICE_CONFIG_POLL_FAST_FORWARD`, which counts the turns of a loop that waits for the UART at once
   ([how](https://github.com/toppers/athrill/blob/master/docs/poll-fast-forward.md)). A build without the JIT interprets
   about 10% faster.
+- All three also have `DEVICE_CONFIG_DEVICE_TICK_SKIP 1`, which leaves out the ticks of devices that wait for nothing.
+  It is off unless you set it. The row "the same, with every tick" is the start of AtomVM without it. The script stops if the
+  console, the final clocks or the final registers differ between any of Athrill's settings.

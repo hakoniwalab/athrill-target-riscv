@@ -303,6 +303,35 @@ The JIT is off by default. It needs the [sljit](https://github.com/zherczeg/slji
 (at the commit in [versions.txt](versions.txt)), the CMake option `-DATHRILL_ENABLE_JIT=ON` and, in the device configuration,
 `DEVICE_CONFIG_RISCV_JIT 1` for each machine that shall use it.
 
+## Speed of the ESP32-C3
+
+How fast three emulators run ESP32-C3 programs on the same computer.
+The numbers are about the emulators. They say nothing about the speed of a real chip.
+
+CPU time per emulated instruction in nanoseconds, the median of five runs and the least in parentheses. Less is faster.
+
+| ns per instruction | Athrill, JIT and fast-forward | Athrill, JIT | Athrill, interpreter | esp-emulator | esp32sim |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tables: sort, CRC-32, linked list | 0.66 (0.65) | 0.64 (0.63) | 4.79 (4.76) | 3.31 (3.27) | 2.81 (2.79) |
+| Chain: each instruction needs the one before | 0.96 (0.95) | 0.95 (0.95) | 4.24 (4.24) | 2.96 (2.93) | 2.09 (2.07) |
+| Calls: list sort, matrices, text, CRC-16 | 0.57 (0.56) | 0.57 (0.57) | 5.02 (4.98) | 3.37 (3.34) | 2.86 (2.84) |
+
+| seconds of CPU time | Athrill, JIT and fast-forward | Athrill, JIT | Athrill, interpreter | esp-emulator | esp32sim |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| AtomVM, from power on to the end of `hello_world` | 0.102 (0.100) | 0.266 (0.262) | 0.406 (0.402) | 0.093 (0.092) | 0.104 (0.103) |
+| the same, without `DEVICE_CONFIG_DEVICE_TICK_SKIP 1` | 0.184 (0.182) | 0.348 (0.348) | 0.491 (0.486) | | |
+
+All three columns of Athrill have `DEVICE_CONFIG_DEVICE_TICK_SKIP 1`. It leaves out the ticks of devices that wait for
+nothing. It is off unless you set it, and the last row shows the start without it.
+
+AtomVM starts fastest on esp-emulator. Athrill with JIT and fast-forward takes about as long as esp32sim. Without the
+fast-forward Athrill is slower than both at the start, and without its JIT also at the calculations.
+
+Apple M2 Pro, macOS 27.2.1, 2026-12-31, load average 1.4 before and 4.0 after. Athrill v3.3.0, athrill-target-riscv v0.3.0,
+athrill-device v0.3.0, [esp-emulator](https://github.com/espressif/esp-emulator) 1.7.0,
+[esp32sim](https://github.com/mikroverk/esp32sim) d2f515c. In the calculations all of them printed the same results
+and counted the same clocks. [bench/esp32c3](bench/esp32c3/README.md) has the programs and the steps to repeat it from an empty directory.
+
 ## Debugging with GDB or LLDB
 
 `athrill3 -g<port>` starts a GDB remote server: break in PX4 or NuttX, step,
