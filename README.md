@@ -329,8 +329,8 @@ fast-forward Athrill is slower than both at the start, and without its JIT also 
 
 Apple M2 Pro, macOS 27.2.1, 2026-12-31, load average 1.4 before and 4.0 after. Athrill v3.3.0, athrill-target-riscv v0.3.0,
 athrill-device v0.3.0, [esp-emulator](https://github.com/espressif/esp-emulator) 1.7.0,
-[esp32sim](https://github.com/mikroverk/esp32sim) d2f515c. All of them printed the same results and counted the same
-clocks. [bench/esp32c3](bench/esp32c3/README.md) has the programs and the steps to repeat it from an empty directory.
+[esp32sim](https://github.com/mikroverk/esp32sim) d2f515c. In the calculations all of them printed the same results
+and counted the same clocks. [bench/esp32c3](bench/esp32c3/README.md) has the programs and the steps to repeat it from an empty directory.
 
 ## Debugging with GDB or LLDB
 
