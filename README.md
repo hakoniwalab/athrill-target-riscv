@@ -303,6 +303,30 @@ The JIT is off by default. It needs the [sljit](https://github.com/zherczeg/slji
 (at the commit in [versions.txt](versions.txt)), the CMake option `-DATHRILL_ENABLE_JIT=ON` and, in the device configuration,
 `DEVICE_CONFIG_RISCV_JIT 1` for each machine that shall use it.
 
+## Speed of the ESP32-C3
+
+How fast three emulators run ESP32-C3 programs on the same computer.
+The numbers are about the emulators. They say nothing about the speed of a real chip.
+
+CPU time per emulated instruction in nanoseconds, the median of five runs and the least in parentheses. Less is faster.
+
+| ns per instruction | Athrill, JIT and fast-forward | Athrill, JIT | Athrill, interpreter | esp-emulator | esp32sim |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tables: sort, CRC-32, linked list | 0.89 (0.85) | 0.88 (0.83) | 5.03 (5.00) | 3.35 (3.30) | 2.82 (2.80) |
+| Chain: each instruction needs the one before | 2.07 (2.05) | 2.07 (2.04) | 4.47 (4.45) | 2.97 (2.95) | 2.10 (2.10) |
+| Calls: list sort, matrices, text, CRC-16 | 0.90 (0.86) | 0.90 (0.88) | 5.23 (5.19) | 3.37 (3.34) | 2.87 (2.83) |
+
+| seconds of CPU time | Athrill, JIT and fast-forward | Athrill, JIT | Athrill, interpreter | esp-emulator | esp32sim |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| AtomVM, from power on to the end of `hello_world` | 0.184 (0.183) | 0.355 (0.347) | 0.492 (0.486) | 0.093 (0.092) | 0.104 (0.102) |
+
+The start of AtomVM is faster on esp-emulator and esp32sim. So are the calculations when Athrill runs without its JIT.
+
+Apple M2 Pro, macOS 27.2.1, 2026-12-31, load average 1.9 before and after. Athrill v3.3.0, athrill-target-riscv v0.3.0,
+athrill-device v0.3.0, [esp-emulator](https://github.com/espressif/esp-emulator) 1.7.0,
+[esp32sim](https://github.com/mikroverk/esp32sim) d2f515c. All of them printed the same results and counted the same
+clocks. [bench/esp32c3](bench/esp32c3/README.md) has the programs and the steps to repeat it from an empty directory.
+
 ## Debugging with GDB or LLDB
 
 `athrill3 -g<port>` starts a GDB remote server: break in PX4 or NuttX, step,

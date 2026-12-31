@@ -6,8 +6,12 @@
 The time is the CPU time of the emulator's process. A calculation is timed at two lengths, and the difference is
 divided by its clocks, so starting and stopping do not count. All emulators must print the same clocks and the same
 result. The emulators run in turn, and each round starts with another one.
+
+One process beside them stays busy all the time. esp-emulator sleeps to keep the pace of the chip, and a computer with
+nothing else to do lowers its clock then: the same work took up to four times the CPU time.
 """
 import argparse
+import atexit
 import datetime
 import hashlib
 import os
@@ -139,6 +143,8 @@ def main():
     before = os.getloadavg()
     if before[0] > args.max_load:
         sys.exit(f"The load average is {before[0]:.1f}. Stop other work first, or see --max-load.")
+    neighbour = subprocess.Popen([sys.executable, "-c", "while True: pass"])
+    atexit.register(neighbour.kill)
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         who = emulators(args, work)
@@ -174,7 +180,7 @@ def main():
     for p, (program, short, long) in enumerate(PROGRAMS):
         clocks = answers[p, long][0] - answers[p, short][0]
         lengths.append(f"{program} {clocks / 1e6:.0f} M")
-        rows.append((program, [[(how(times[name, p, long]) - how(times[name, p, short])) / clocks * 1e9
+        rows.append((program, [[how(b - a for a, b in zip(times[name, p, short], times[name, p, long])) / clocks * 1e9
                                 for how in (median, min)] for name in names]))
     print(f"{host()}, {datetime.date.today()}, {args.rounds} rounds, load average {before[0]:.1f} before and {after[0]:.1f} after")
     root = HERE.parents[1]
