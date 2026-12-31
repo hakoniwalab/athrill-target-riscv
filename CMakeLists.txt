@@ -51,6 +51,8 @@ endif()
 unset(_riscv_gdb_rsp_default)
 unset(_riscv_gdb_rsp_api)
 set(ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE ON)
+# The other boards end the batch on every device read.
+set(ATHRILL_TARGET_SUPPORTS_POLL_FAST_FORWARD ${RISCV_ESP32C3})
 set(ATHRILL_TARGET_HAS_INITIAL_MPU_MAP ON)
 if(ATHRILL_ENABLE_MULTI_INSTANCE)
   set(ATHRILL_TARGET_HAS_CONSOLE_INPUT ON)
@@ -453,6 +455,25 @@ if(BUILD_TESTING)
         "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
         "${_batch_elf}" ${batch_plugin})
     endif()
+    if(ATHRILL_ENABLE_POLL_FAST_FORWARD)
+      riscv_test_program(_poll_elf esp32c3-poll-test.elf)
+      # Count ticks and supply console input only in the test executable.
+      add_executable(athrill-esp32c3-poll-test "${ATHRILL_MAIN_ENTRY_SOURCE}"
+        src/device/device_tree.c test/esp32c3/poll_host.c)
+      riscv_target(athrill-esp32c3-poll-test)
+      target_compile_definitions(athrill-esp32c3-poll-test PRIVATE athrill_device_tick=poll_tick)
+      riscv_link_simulator(athrill-esp32c3-poll-test)
+      set(poll_snapshot)
+      if(ATHRILL_ENABLE_MULTI_INSTANCE)
+        set(poll_snapshot snapshot)
+      endif()
+      foreach(mhz 20 80 160)
+        esp32c3_script(esp32c3-poll-${mhz}mhz 600
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/poll.py" $<TARGET_FILE:athrill-esp32c3-poll-test>
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt"
+          "${_poll_elf}" ${mhz} ${poll_snapshot})
+      endforeach()
+    endif()
     # The chip's own ROM and an official image of AtomVM, which the user gets: README.md.
     if(EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" AND EXISTS "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin")
       file(WRITE "${CMAKE_BINARY_DIR}/esp32c3-atomvm-config.txt"
@@ -511,7 +532,7 @@ if(BUILD_TESTING)
       list(APPEND state_defines ATHRILL_ENABLE_JIT)
     endif()
     list(APPEND state_defines ATHRILL_TARGET_HAS_STATE ATHRILL_ENABLE_MULTI_INSTANCE
-      ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE ATHRILL_ADDRESS_WIDTH=${RISCV_XLEN}
+      ATHRILL_TARGET_SUPPORTS_MULTI_INSTANCE ATHRILL_ENABLE_POLL_FAST_FORWARD ATHRILL_ADDRESS_WIDTH=${RISCV_XLEN}
       CPU_CONFIG_XLEN=${RISCV_XLEN} CPU_CONFIG_ESP32C3=${RISCV_ESP32C3}
       CPU_CONFIG_ERBIUM_COMPAT=${RISCV_ERBIUM_COMPAT})
     list(TRANSFORM state_defines REPLACE "=ON$" "=1")
@@ -612,6 +633,12 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/wifi.py" $<TARGET_FILE:athrill3>
         "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3-wifi.dtb"
         "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin" "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" snapshot)
+      if(ATHRILL_ENABLE_POLL_FAST_FORWARD)
+        esp32c3_script(snapshot-esp32c3-atomvm-poll 300
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/snapshot/atomvm.py" $<TARGET_FILE:athrill3>
+          "${CMAKE_CURRENT_SOURCE_DIR}/test/esp32c3/memory.txt" "${ATHRILL_DEVICE_DIR}/boards/esp32c3/esp32c3.dtb"
+          "${RISCV_FIRMWARE_DIR}/esp32c3-atomvm-flash.bin" "${RISCV_FIRMWARE_DIR}/esp32c3-rom.elf" 1 --poll)
+      endif()
     endif()
     if(RISCV_ESP32C3)
       set(_machine_config "${CMAKE_BINARY_DIR}/esp32c3-device-config.txt")

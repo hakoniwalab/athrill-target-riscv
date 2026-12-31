@@ -70,3 +70,9 @@ Testing/
 
 # Zephyr samples: sources, SDK, builds and runs
 examples/zephyr/work/
+
+# Python
+__pycache__/
+
+# tools/hako.py
+/.hako/

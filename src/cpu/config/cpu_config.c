@@ -83,6 +83,9 @@ void riscv_print_final_state(FILE *stream)
 		(uint64)core->reg.x[1], (uint64)core->reg.x[CPU_REG_SP],
 		(unsigned)core->reg.privilege, (int)core->is_halt,
 		(uint64)core->reg.csr.mstatus, (uint64)core->reg.csr.mcause);
+#ifdef ATHRILL_ENABLE_POLL_FAST_FORWARD
+	athrill_poll_fast_forward_report(&virtual_cpu.poll_fast_forward, stream);
+#endif
 }
 
 static void print_final_state(void)
@@ -434,6 +437,10 @@ static inline std_bool execute_cached(CpuType *cpu, TargetCoreType *core, CoreId
 	return TRUE;
 }
 
+#ifdef ATHRILL_ENABLE_POLL_FAST_FORWARD
+#include "poll_fast_forward.h"
+#endif
+
 Std_ReturnType cpu_supply_clocks(CoreIdType core_id, uint64 max_clocks, uint64 *clock, uint64 *executed)
 {
 	return cpu_supply_clocks_for(&virtual_cpu, core_id, max_clocks, clock, executed);
@@ -458,7 +465,16 @@ static Std_ReturnType supply_slow_batch(CpuType *cpu, CoreIdType id, uint64 budg
 	uint64 used = 0U;
 	Std_ReturnType err = STD_E_OK;
 
-	while (used < budget && batch_can_continue(cpu, core)) {
+	while (used < budget) {
+#ifdef ATHRILL_ENABLE_POLL_FAST_FORWARD
+		if (!cpu->target_state.device.poll_stop && !batch_can_continue(cpu, core)) {
+			break;
+		}
+#else
+		if (!batch_can_continue(cpu, core)) {
+			break;
+		}
+#endif
 		if (core->busy) {
 			uint64 wait = core->busy < budget - used ? core->busy : budget - used;
 			core->busy -= wait;
@@ -472,6 +488,12 @@ static Std_ReturnType supply_slow_batch(CpuType *cpu, CoreIdType id, uint64 budg
 				break;
 			}
 		}
+#ifdef ATHRILL_ENABLE_POLL_FAST_FORWARD
+		if (cpu->target_state.device.poll_stop) {
+			used += poll_fast_forward(cpu, core, id, budget - used, clock, period);
+			continue;
+		}
+#endif
 		uint64 done = 0U;
 		std_bool general = cpu->target_state.trace_enabled ||
 			(cpu->halt.idle_pc != 0U && core->reg.pc == cpu->halt.idle_pc &&
@@ -493,6 +515,9 @@ static Std_ReturnType supply_slow_batch(CpuType *cpu, CoreIdType id, uint64 budg
 			break;
 		}
 	}
+#ifdef ATHRILL_ENABLE_POLL_FAST_FORWARD
+	poll_watch_end(&cpu->target_state.device);
+#endif
 	*executed = used;
 	return err;
 }
@@ -506,6 +531,9 @@ Std_ReturnType cpu_supply_clocks_for(CpuType *cpu, CoreIdType core_id, uint64 ma
 	uint64 n = 0U;
 	uint64 done;
 
+#ifdef ATHRILL_ENABLE_POLL_FAST_FORWARD
+	cpu->target_state.device.poll_watch = cpu->poll_fast_forward.enabled && !cpu->target_state.trace_enabled;
+#endif
 #if CPU_CONFIG_ESP32C3
 	uint64 period = cpu->target_state.device.clocks_per_instruction;
 	/* The device ends the batch on a rate change. The only wait at
@@ -515,6 +543,12 @@ Std_ReturnType cpu_supply_clocks_for(CpuType *cpu, CoreIdType core_id, uint64 ma
 	}
 #endif
 	while (n < max_clocks) {
+#ifdef ATHRILL_ENABLE_POLL_FAST_FORWARD
+		if (cpu->target_state.device.poll_stop) {
+			n += poll_fast_forward(cpu, core, core_id, max_clocks - n, clock, 1U);
+			continue;
+		}
+#endif
 		if (!batch_can_continue(cpu, core)) {
 			break;
 		}
@@ -561,6 +595,9 @@ Std_ReturnType cpu_supply_clocks_for(CpuType *cpu, CoreIdType core_id, uint64 ma
 			break;
 		}
 	}
+#ifdef ATHRILL_ENABLE_POLL_FAST_FORWARD
+	poll_watch_end(&cpu->target_state.device);
+#endif
 	*executed = n;
 	return err;
 }

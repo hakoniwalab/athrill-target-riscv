@@ -38,6 +38,12 @@ typedef struct {
 
 typedef struct TargetDeviceState {
 	std_bool accessed;
+#ifdef ATHRILL_ENABLE_POLL_FAST_FORWARD
+	/* Nothing to save: the first two are FALSE between batches, the third is set anew by each read. */
+	std_bool poll_watch;	/* a stable read stops the instructions, to look for a polling loop */
+	std_bool poll_stop;	/* accessed is set for that alone: the batch goes on */
+	std_bool live_read;	/* a model register was read that is not stable */
+#endif
 	std_bool failed;
 	std_bool exdev_initialized;
 	std_bool serial_escape;

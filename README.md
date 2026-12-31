@@ -256,6 +256,7 @@ test/esp32c3/build.sh <build>/firmware/esp32c3-interrupt-test.elf interrupt_test
 test/esp32c3/build.sh <build>/firmware/esp32c3-batch-test.elf batch_test.c
 test/esp32c3/build.sh <build>/firmware/esp32c3-reset-test.elf reset_test.c
 test/esp32c3/build.sh <build>/firmware/esp32c3-clock-test.elf clock_test.c
+test/esp32c3/build.sh <build>/firmware/esp32c3-poll-test.elf poll_test.c
 ```
 
 The tests `firmware-esp32c3-uart`, `firmware-esp32c3-interrupt` and `esp32c3-batch` take
@@ -265,6 +266,9 @@ state and end clock with one instruction per batch and counts device ticks.
 limits of 1, 7 and 1024 clocks. `esp32c3-clock` uses the same settings to
 check the CPU rate against SYSTIMER and `mpccr`, including interrupt and
 reset handling.
+With `-DATHRILL_ENABLE_POLL_FAST_FORWARD=ON` there is also `esp32c3-poll`: many kinds of waiting loops, at three CPU
+clocks, give the same results with and without `DEVICE_CONFIG_POLL_FAST_FORWARD 1`
+([configuration](docs/configuration.md)).
 
 ## Faster: a block JIT
 
@@ -417,17 +421,41 @@ workspace/
   athrill-target-riscv/
 ```
 
+You need CMake 3.16, a C and C++ compiler, and Python 3 for the tests.
+CMake finds libyaml through `pkg-config`: install both, with
+`brew install pkgconf libyaml` or `apt install pkg-config libyaml-dev`.
+
 Then build and test with:
 
 ```sh
 cmake -S athrill-target-riscv -B build/riscv \
-  -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-cmake --build build/riscv --parallel
+  -DCMAKE_BUILD_TYPE=Release -DRISCV_DEVICE_TESTS=OFF
+cmake --build build/riscv --parallel 4
 ctest --test-dir build/riscv --output-on-failure
 ```
 
 Use `-DATHRILL_SOURCE_DIR=/path/to/athrill` for a non-sibling core checkout.
-`-DRISCV_DEVICE_TESTS=OFF` leaves out athrill-device's own tests.
+Leave out `-DRISCV_DEVICE_TESTS=OFF` to build and run athrill-device's own tests too: more than 4000.
+
+This builds the RV64 target. For the ESP32-C3 add `-DRISCV_XLEN=32 -DRISCV_ESP32C3=ON`;
+step 1 of [bench/esp32c3](bench/esp32c3/README.md) has all commands of the fastest build.
+
+`tools/hako.py` drives CMake from Python. It builds the ESP32-C3 with the JIT and the fast-forward of polling loops.
+`build` builds only `athrill3`, `smoke` checks the UART test program, `test` builds and runs the CTest suite, and
+`install` installs `athrill3-esp32c3`. It takes [sljit](https://github.com/zherczeg/sljit) and
+[libyaml](https://github.com/yaml/libyaml) from checkouts next to this one. On Windows it builds with Zig and Ninja,
+without the JIT.
+
+```sh
+python3 tools/hako.py doctor
+python3 tools/hako.py build
+python3 tools/hako.py smoke
+python3 tools/hako.py test
+python3 tools/hako.py --install-dir ../install install
+```
+
+For RV64 (Erbium) copy `hakoniwa-build.yaml`, set `chip: rv64` and another `dir` in it, and name it with `--config`.
+That installs `athrill3-rv64`.
 
 On Windows the compiler is [Zig](https://ziglang.org), with Ninja, a checkout of libyaml
 and the toolchain file of athrill-device: [the CI](.github/workflows/ctest.yml) has the
@@ -440,6 +468,8 @@ A minimal run looks like:
 ```sh
 build/riscv/athrill3 -c1 -m memory.txt -t 1000 firmware.elf
 ```
+
+`-t` is a limit in clocks: the run ends there with exit status 1.
 
 For example, firmware linked at `0x80000000` needs a map containing a covering
 region such as `ROM, 0x80000000, 64` (size is in KiB). `test/erbium/` has the

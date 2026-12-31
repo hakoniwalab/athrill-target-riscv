@@ -84,6 +84,9 @@ static const AthrillDeviceTargetOps target_ops = {
 	.set_cpu_clock = riscv_set_cpu_clock,
 #endif
 #endif
+#ifdef ATHRILL_ENABLE_POLL_FAST_FORWARD
+	.stable_read = riscv_host_stable_read,
+#endif
 };
 
 /* Host-only values the device runtime and the Erbium models read (logged with the DTB's hash). */
