@@ -78,11 +78,12 @@ def run(command, until, retry=False):
 
 def emulators(args, work):
     """name -> function (flash image, clocks, text at the end) -> command"""
-    def athrill(jit, poll=0):
+    def athrill(jit, poll=0, skip=1):
         def command(flash, clocks, until):
-            config = work / f"{flash.stem}-{jit}{poll}.txt"
+            config = work / f"{flash.stem}-{jit}{poll}{skip}.txt"
             config.write_text(f"DEVICE_CONFIG_DEVICE_TREE {args.board}\nDEVICE_CONFIG_FLASH_main {flash}\nDEVICE_CPU_FREQ 160\n"
-                              f"DEBUG_FUNC_ENABLE_SKIP_CLOCK 1\nDEVICE_CONFIG_RISCV_JIT {jit}\nDEVICE_CONFIG_POLL_FAST_FORWARD {poll}\n")
+                              f"DEBUG_FUNC_ENABLE_SKIP_CLOCK 1\nDEVICE_CONFIG_RISCV_JIT {jit}\nDEVICE_CONFIG_POLL_FAST_FORWARD {poll}\n"
+                              f"DEVICE_CONFIG_DEVICE_TICK_SKIP {skip}\n")
             return [args.athrill, "-c1", "-m", HERE.parents[1] / "test/esp32c3/memory.txt", "-d", config, f"-t{clocks}", rom]
         return command
     rom = work / "rom.elf"
@@ -90,6 +91,7 @@ def emulators(args, work):
     settings = work / "esp-emu.json"
     settings.write_text('{"autoupdate": false}\n')  # the same version in every round
     found = {"Athrill, JIT and fast-forward": athrill(1, 1), "Athrill, JIT": athrill(1), "Athrill, interpreter": athrill(0)}
+    all_ticks = dict(zip(found, (athrill(1, 1, 0), athrill(1, 0, 0), athrill(0, 0, 0))))
     if args.esp_emu:
         found["esp-emulator"] = lambda flash, clocks, until: [
             args.esp_emu, "--config", settings, "--chip", "esp32c3", "--rom", args.rom, "--firmware", flash, "--console", "uart0",
@@ -98,7 +100,15 @@ def emulators(args, work):
         found["esp32sim"] = lambda flash, clocks, until: [
             args.esp32sim, "--boot", "rom", "--rom", args.rom, "--flash-image", flash, "--console", "uart0",
             "--no-dump", "--max-seconds", "60", "--exit-on", until]
-    return found
+    return found, all_ticks
+
+
+def check_settings(name, text, skip=True):
+    if name.startswith("Athrill"):
+        for setting, wanted, sign in (("fast-forward", "fast-forward" in name, "POLL FAST FORWARD loops"),
+                                      ("JIT", "JIT" in name, "JIT blocks run="), ("tick skipping", skip, "device tick skipping on")):
+            if wanted != (sign in text):
+                sys.exit(f"{name}: {setting} is {'off' if wanted else 'on'}. Was athrill3 built with it?")
 
 
 def git(directory):
@@ -117,8 +127,8 @@ def host():
 def table(title, unit, rows, names, digits):
     print(f"\n| {title} | " + " | ".join(names) + " |\n| --- |" + " ---: |" * len(names))
     for row, values in rows:
-        best = min(value[0] for value in values)
-        cells = [f"{'**' if v[0] == best else ''}{v[0]:.{digits}f}{'**' if v[0] == best else ''} ({v[1]:.{digits}f})" for v in values]
+        best = min(value[0] for value in values) if all(values) else None
+        cells = [f"{'**' if v[0] == best else ''}{v[0]:.{digits}f}{'**' if v[0] == best else ''} ({v[1]:.{digits}f})" if v else "" for v in values]
         print(f"| {row} | " + " | ".join(cells) + " |")
     print(f"\n{unit}: median (least)")
 
@@ -147,7 +157,7 @@ def main():
     atexit.register(neighbour.kill)
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
-        who = emulators(args, work)
+        who, all_ticks = emulators(args, work)
         names = list(who)
         images = {(p, rounds): build(args, work, p, rounds) for p, (_, *lengths) in enumerate(PROGRAMS) for rounds in lengths}
         times, answers = {}, {}
@@ -160,21 +170,26 @@ def main():
                         clocks *= 2
                         result = run(who[name](image, clocks, "DONE"), "DONE", clocks < 1 << 34)
                     seconds, text = result or run(who[name](image, 9000000 + answers[key][0], "DONE"), "DONE")
-                    for setting, sign in (("fast-forward", "POLL FAST FORWARD loops"), ("JIT", "JIT blocks run=")):
-                        if name.startswith("Athrill") and (setting in name) != (sign in text):
-                            sys.exit(f"{name}: athrill3 was built without it")
+                    check_settings(name, text)
                     found = re.search(r"clocks (\w{8}) result (\w{8})", text)
                     answer = int(found[1], 16), found[2]
                     if answers.setdefault(key, answer) != answer:
                         sys.exit(f"{name} differs in {PROGRAMS[key[0]][0]}: {answer}, not {answers[key]}")
                     if turn:
                         times.setdefault((name, *key), []).append(seconds)
-                if args.atomvm:
-                    seconds, text = run(who[name](args.atomvm, START_CLOCKS, STARTED), STARTED)
+                for key, commands in (("start", who), ("start, all ticks", all_ticks)):
+                    if not args.atomvm or name not in commands:
+                        continue
+                    seconds, text = run(commands[name](args.atomvm, START_CLOCKS, STARTED), STARTED)
                     if "hello_world" not in text:
                         sys.exit(f"{name}: no hello_world")
+                    check_settings(name, text, commands is who)
+                    if name in all_ticks:  # the console and the final clocks and registers, the same with every setting
+                        end = text[text.index("ESP-ROM"):text.index(STARTED)], re.search(r"^FINAL.*", text, re.M)[0]
+                        if answers.setdefault("start", end) != end:
+                            sys.exit(f"{name}, {key}: another console or another end")
                     if turn:
-                        times.setdefault((name, "start"), []).append(seconds)
+                        times.setdefault((name, key), []).append(seconds)
     after = os.getloadavg()
     rows, lengths = [], []
     for p, (program, short, long) in enumerate(PROGRAMS):
@@ -190,7 +205,8 @@ def main():
     table("ns per instruction", "CPU time per instruction", rows, names, 2)
     if args.atomvm:
         table("seconds", "CPU time from power on to the end of AtomVM's hello_world",
-              [("AtomVM start", [[how(times[name, "start"]) for how in (median, min)] for name in names])], names, 3)
+              [(row, [[how(times[name, key]) for how in (median, min)] if (name, key) in times else None for name in names])
+               for row, key in (("AtomVM start", "start"), ("the same, with every tick", "start, all ticks"))], names, 3)
 
 
 if __name__ == "__main__":

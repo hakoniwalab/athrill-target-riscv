@@ -90,3 +90,6 @@ If clang or lld has another name on your computer, add `--cc "<clang> --target=r
   `DEVICE_CONFIG_POLL_FAST_FORWARD`, which counts the turns of a loop that waits for the UART at once
   ([how](https://github.com/toppers/athrill/blob/master/docs/poll-fast-forward.md)). A build without the JIT interprets
   about 10% faster.
+- All three also have `DEVICE_CONFIG_DEVICE_TICK_SKIP 1`, which leaves out the ticks of devices that wait for nothing.
+  It is off unless you set it. The row "the same, with every tick" is the start of AtomVM without it. The script stops if the
+  console, the final clocks or the final registers differ between any of Athrill's settings.

@@ -312,17 +312,22 @@ CPU time per emulated instruction in nanoseconds, the median of five runs and th
 
 | ns per instruction | Athrill, JIT and fast-forward | Athrill, JIT | Athrill, interpreter | esp-emulator | esp32sim |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Tables: sort, CRC-32, linked list | 0.89 (0.85) | 0.88 (0.83) | 5.03 (5.00) | 3.35 (3.30) | 2.82 (2.80) |
-| Chain: each instruction needs the one before | 2.07 (2.05) | 2.07 (2.04) | 4.47 (4.45) | 2.97 (2.95) | 2.10 (2.10) |
-| Calls: list sort, matrices, text, CRC-16 | 0.90 (0.86) | 0.90 (0.88) | 5.23 (5.19) | 3.37 (3.34) | 2.87 (2.83) |
+| Tables: sort, CRC-32, linked list | 0.66 (0.65) | 0.64 (0.63) | 4.79 (4.76) | 3.31 (3.27) | 2.81 (2.79) |
+| Chain: each instruction needs the one before | 0.96 (0.95) | 0.95 (0.95) | 4.24 (4.24) | 2.96 (2.93) | 2.09 (2.07) |
+| Calls: list sort, matrices, text, CRC-16 | 0.57 (0.56) | 0.57 (0.57) | 5.02 (4.98) | 3.37 (3.34) | 2.86 (2.84) |
 
 | seconds of CPU time | Athrill, JIT and fast-forward | Athrill, JIT | Athrill, interpreter | esp-emulator | esp32sim |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| AtomVM, from power on to the end of `hello_world` | 0.184 (0.183) | 0.355 (0.347) | 0.492 (0.486) | 0.093 (0.092) | 0.104 (0.102) |
+| AtomVM, from power on to the end of `hello_world` | 0.102 (0.100) | 0.266 (0.262) | 0.406 (0.402) | 0.093 (0.092) | 0.104 (0.103) |
+| the same, without `DEVICE_CONFIG_DEVICE_TICK_SKIP 1` | 0.184 (0.182) | 0.348 (0.348) | 0.491 (0.486) | | |
 
-The start of AtomVM is faster on esp-emulator and esp32sim. So are the calculations when Athrill runs without its JIT.
+All three columns of Athrill have `DEVICE_CONFIG_DEVICE_TICK_SKIP 1`. It leaves out the ticks of devices that wait for
+nothing. It is off unless you set it, and the last row shows the start without it.
 
-Apple M2 Pro, macOS 27.2.1, 2026-12-31, load average 1.9 before and after. Athrill v3.3.0, athrill-target-riscv v0.3.0,
+AtomVM starts fastest on esp-emulator. Athrill with JIT and fast-forward takes about as long as esp32sim. Without the
+fast-forward Athrill is slower than both at the start, and without its JIT also at the calculations.
+
+Apple M2 Pro, macOS 27.2.1, 2026-12-31, load average 1.4 before and 4.0 after. Athrill v3.3.0, athrill-target-riscv v0.3.0,
 athrill-device v0.3.0, [esp-emulator](https://github.com/espressif/esp-emulator) 1.7.0,
 [esp32sim](https://github.com/mikroverk/esp32sim) d2f515c. All of them printed the same results and counted the same
 clocks. [bench/esp32c3](bench/esp32c3/README.md) has the programs and the steps to repeat it from an empty directory.
